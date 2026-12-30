@@ -82,55 +82,81 @@
       </div>
     </section>
 
-    <!-- Hardware Benchmarks -->
+    <!-- Interactive Hardware & Model Compatibility Simulator -->
     <section id="benchmarks" class="section">
-      <h2>Built for Real Consumer Hardware</h2>
-      <p class="section-sub">Estimated runtime memory budgets for a standard <b>8 GB VRAM + 16 GB RAM</b> laptop (<code>Safe_VRAM = 7.25 GB</code>, <code>Safe_RAM = 11.5–13.5 GB</code>, <code>4K ctx</code>, Flash Attention ON).</p>
+      <h2>Interactive Hardware &amp; Model Calculator</h2>
+      <p class="section-sub">
+        Configure your laptop or workstation (<b id="calcSpecTitle">8 GB VRAM + 16 GB RAM</b>) to see exact safe memory budgets, compatible AI models, honest wait times, constraints, and what <b>Elzaine Basic (Free)</b> vs. <b>Premium (Pro)</b> does.
+      </p>
+
+      <div class="card calc-controls">
+        <div class="calc-row">
+          <span class="calc-label">System RAM</span>
+          <div class="calc-chips" id="ramButtons"></div>
+        </div>
+        <div class="calc-row">
+          <span class="calc-label">GPU VRAM</span>
+          <div class="calc-chips" id="vramButtons"></div>
+        </div>
+        <div class="calc-row">
+          <span class="calc-label">Storage Speed</span>
+          <div class="calc-chips" id="storageButtons"></div>
+        </div>
+        <div class="calc-row-split">
+          <div class="calc-row-inline">
+            <span class="calc-label">Context Window</span>
+            <div class="calc-chips" id="ctxButtons"></div>
+          </div>
+          <div class="calc-row-inline">
+            <span class="calc-label">KV Cache</span>
+            <div class="calc-chips" id="kvButtons"></div>
+          </div>
+        </div>
+        <div class="calc-budget-strip" id="calcBudgetStrip"></div>
+      </div>
+
+      <!-- Dynamic 3-Mode Scaling Table -->
+      <div class="table-wrap" style="margin-top:18px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Mode</th>
+              <th>Max Model Size (on Selected Hardware)</th>
+              <th>Peak RAM Needed</th>
+              <th>Estimated Speed / Wait Time</th>
+              <th>Plan</th>
+            </tr>
+          </thead>
+          <tbody id="modeScaleBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Interactive AI Model Picker & Live Diagnostic Card -->
+      <div class="model-picker-bar">
+        <label for="modelDropdown"><b>Inspect an AI Model:</b></label>
+        <select id="modelDropdown" class="model-select"></select>
+        <span class="picker-hint">Or click any row in the matrix below</span>
+      </div>
+      <div class="card diag-card" id="modelDiagCard"></div>
+
+      <!-- All 13 Models Live Compatibility Matrix -->
+      <h3 class="matrix-heading">All Models on Your Selected Hardware (Click a Row to Inspect)</h3>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Model Tier</th>
-              <th>Example Model</th>
-              <th>Recommended Quant</th>
-              <th>Weight Size</th>
-              <th>KV Cache</th>
-              <th>Offload Strategy</th>
+              <th>AI Model</th>
+              <th>Best Quant</th>
+              <th>Memory Used</th>
+              <th>Est. Speed</th>
+              <th>Status</th>
               <th>Plan</th>
             </tr>
           </thead>
-          <tbody>
-            <tr>
-              <td>8B Dense</td>
-              <td>Llama 3.1 8B / Qwen 2.5 Coder 7B</td>
-              <td><code>Q4_K_M</code></td>
-              <td>~4.7–4.9 GB</td>
-              <td><code>q8_0</code> (~0.3 GB)</td>
-              <td>Full GPU (<code>-ngl 32</code>)</td>
-              <td><span class="tag tag-free">Free</span></td>
-            </tr>
-            <tr>
-              <td>24B Dense</td>
-              <td>Mistral Small 24B (2501)</td>
-              <td><code>IQ3_M</code> (imatrix)</td>
-              <td>~10.7 GB</td>
-              <td><code>q4_0</code> (~0.2 GB)</td>
-              <td>Hybrid GPU+RAM (<code>-ngl 20</code>)</td>
-              <td><span class="tag tag-pro">Pro</span></td>
-            </tr>
-            <tr>
-              <td>30B+ MoE</td>
-              <td>Qwen3 30B-A3B / Mixtral 8x7B</td>
-              <td><code>IQ3_XS</code> / <code>IQ2_XXS</code></td>
-              <td>~11.4–12.1 GB</td>
-              <td><code>q4_0</code> (~0.1–0.2 GB)</td>
-              <td>MoE Split (<code>-ngl 99 --n-cpu-moe N</code>)</td>
-              <td><span class="tag tag-pro">Pro</span></td>
-            </tr>
-          </tbody>
+          <tbody id="allModelsMatrixBody"></tbody>
         </table>
       </div>
-      <p class="table-note">Actual tokens/sec depend on memory bandwidth (DDR5 vs. DDR4), background RAM usage, and GPU architecture.</p>
+      <p class="table-note">Estimates use real Elzaine v0.0.4 memory formulas (<code>Safe_VRAM = VRAM - 0.75 GB</code>, <code>Safe_RAM = RAM - 2.5 GB</code>, <code>Compute = 1.5 GB</code>). Real speeds vary with DDR4/DDR5 bandwidth, thermals, and background apps.</p>
     </section>
 
     <!-- Pricing -->
@@ -146,6 +172,7 @@
           <ul>
             <li>Run local GGUF models up to <b>9B parameters</b></li>
             <li>Live 1 Hz hardware telemetry (CPU, Dual-GPU, RAM, Net)</li>
+            <li>Pre-Flight RAM Guard &amp; <b>Device Too-Large Alert</b></li>
             <li>44-model categorized taxonomy &amp; HF Hub browser</li>
             <li>HTTP Range resumable downloads + SHA-256 checks</li>
             <li>Standard offline chat workspace (SQLite history)</li>
@@ -163,6 +190,7 @@
           <ul>
             <li>Everything in Free, plus:</li>
             <li><b>20B–50B Auto-Compression &amp; MoE Offloading</b> (<code>--n-cpu-moe</code>)</li>
+            <li><b>SSD Layer Streaming (70B–405B+)</b> via <code>--no-warmup</code> &amp; <code>.elzpack</code> sharder</li>
             <li><b>Local Quantization Lab</b> (Compress &amp; Run custom models)</li>
             <li><b>Dual-GPU Tensor Splitting &amp; <code>q4_0</code> KV Compression</b></li>
             <li><b>Local OpenAI-Compatible API Server</b> (VS Code / Cursor / scripts)</li>
@@ -226,5 +254,6 @@
       document.getElementById("wlEmail").value = "";
     }
   </script>
+  <script src="calculator.js"></script>
 </body>
 </html>
