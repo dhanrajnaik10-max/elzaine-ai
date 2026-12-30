@@ -203,7 +203,7 @@ class TestElzaineV004(unittest.TestCase):
             eng.shutdown()
 
     def test_device_capability_alerts_and_download_guard(self) -> None:
-        # 1a. 141B MoE model on 8 GB VRAM + 16 GB RAM laptop -> physically impossible even at IQ2_XXS
+        # 1a. 141B MoE model on 8 GB VRAM + 16 GB RAM + 100 GB SSD -> disk_streaming mode!
         huge = ModelArchSpec(param_b=141.0, weight_gb=78.0, num_layers=56, num_kv_heads=8, head_dim=128, expert_count=8)
         dc_huge = ElzaineCompatibilityEngine.assess_device_capability(
             huge,
@@ -213,11 +213,13 @@ class TestElzaineV004(unittest.TestCase):
             override_free_vram_gb=7.5,
             override_disk_free_gb=100.0,
         )
-        self.assertFalse(dc_huge["can_handle"])
-        self.assertEqual(dc_huge["alert_level"], "unsupported")
+        self.assertTrue(dc_huge["can_handle"])
+        self.assertEqual(dc_huge["alert_level"], "disk_streaming")
+        self.assertTrue(dc_huge["streaming_recommended"])
         self.assertIn("exceeds_total_hardware", dc_huge["reasons"])
+        self.assertLess(dc_huge["peak_streaming_ram_gb"], 6.0)
 
-        # 1b. 70B Q4_K_M (40 GB) on 8+16 -> this specific quant exceeds total ceiling (needs extreme IQ2_XXS compression)
+        # 1b. 70B Q4_K_M (40 GB) on 8+16 -> this specific quant exceeds total ceiling (needs compression/streaming)
         q4_70b = ModelArchSpec(param_b=70.0, weight_gb=40.0, num_layers=80, num_kv_heads=8, head_dim=128)
         dc_70b = ElzaineCompatibilityEngine.assess_device_capability(
             q4_70b,
@@ -257,7 +259,7 @@ class TestElzaineV004(unittest.TestCase):
         self.assertTrue(dc_comp["can_handle"])
         self.assertEqual(dc_comp["alert_level"], "needs_compression")
 
-        # 4. start_download blocks unsupportable model before downloading & suggests alternatives
+        # 4. start_download blocks unsupportable low-disk model & suggests alternatives
         mgr = ElzaineLicenseManager(self.db)
         eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
         try:
@@ -279,6 +281,90 @@ class TestElzaineV004(unittest.TestCase):
             self.assertIn("alternatives", res)
         finally:
             eng.shutdown()
+
+    def test_layer_streamer_int4_sharding_and_ssd_flags(self) -> None:
+        from core.layer_streamer import (
+            LayerStreamingScheduler,
+            dequantize_int4_block,
+            estimate_streaming_speed,
+            quantize_f32_to_int4_block,
+            shard_gguf_to_layers,
+        )
+
+        # 1. Real INT4 block quantization round-trip & compression ratio check
+        weights = [((i % 19) - 9) * 0.1 for i in range(256)]
+        packed = quantize_f32_to_int4_block(weights, block_size=64)
+        self.assertLess(len(packed), len(weights) * 4 * 0.25)  # >4x smaller than FP32
+        restored = dequantize_int4_block(packed)
+        self.assertEqual(len(restored), len(weights))
+        max_err = max(abs(a - b) for a, b in zip(weights, restored))
+        self.assertLess(max_err, 0.12)
+
+        # 2. Honest wait-time estimation for 70B dense on NVMe Gen3
+        est = estimate_streaming_speed(model_size_gb=40.0, num_layers=80, storage_profile="nvme_gen3", is_moe=False)
+        self.assertLess(est["peak_streaming_ram_gb"], 2.0)  # only 2 layers + overhead!
+        self.assertGreater(est["estimated_sec_per_token"], 10.0)
+
+        # 3. Real GGUF v3 tensor sharding -> .elzpack + bounded double-buffered scheduler
+        def _s(t: str) -> bytes:
+            raw = t.encode("utf-8")
+            return struct.pack("<Q", len(raw)) + raw
+
+        tensor_defs = [
+            ("token_embd.weight", [64], 0, b"\x01" * 256),
+            ("blk.0.attn_q.weight", [64], 0, b"\x02" * 256),
+            ("blk.1.attn_q.weight", [64], 0, b"\x03" * 256),
+            ("blk.2.attn_q.weight", [64], 0, b"\x04" * 256),
+            ("output.weight", [64], 0, b"\x05" * 256),
+        ]
+        hdr = bytearray(b"GGUF")
+        hdr.extend(struct.pack("<IQQ", 3, len(tensor_defs), 1))
+        hdr.extend(_s("general.architecture"))
+        hdr.extend(struct.pack("<I", 8))
+        hdr.extend(_s("llama"))
+        offset = 0
+        body = bytearray()
+        for name, dims, gtype, data in tensor_defs:
+            hdr.extend(_s(name))
+            hdr.extend(struct.pack("<I", len(dims)))
+            for d in dims:
+                hdr.extend(struct.pack("<Q", d))
+            hdr.extend(struct.pack("<IQ", gtype, offset))
+            body.extend(data)
+            offset += len(data)
+        # Pad header to 32-byte alignment
+        rem = len(hdr) % 32
+        if rem:
+            hdr.extend(b"\x00" * (32 - rem))
+        gguf_path = self.tmp_path / "toy-town.gguf"
+        gguf_path.write_bytes(bytes(hdr) + bytes(body))
+
+        pack_dir = self.tmp_path / "toy-town.elzpack"
+        manifest = shard_gguf_to_layers(gguf_path, pack_dir)
+        self.assertEqual(manifest["chunk_count"], 5)  # embed, layer_0, layer_1, layer_2, output
+        self.assertEqual(manifest["total_bytes"], 5 * 256)
+
+        sched = LayerStreamingScheduler(pack_dir, verify_sha256=True)
+        seen_buckets = []
+        run_res = sched.run_pass(
+            lambda idx, bucket, chunk, acc: seen_buckets.append(bucket) or (acc + len(chunk)),
+            initial_state=0,
+        )
+        self.assertEqual(run_res["state"], 5 * 256)
+        self.assertEqual(run_res["peak_resident_bytes"], 2 * 256)  # strictly 2 neighborhoods max!
+        self.assertEqual(seen_buckets, ["embed", "layer_0000", "layer_0001", "layer_0002", "output"])
+
+        # 4. SSD-streaming llama-server flags check
+        dense70 = ModelArchSpec(param_b=70.0, weight_gb=40.0, num_layers=80, num_kv_heads=8, head_dim=128)
+        sf = ElzaineCompatibilityEngine.compute_offload_flags(
+            dense70, ctx_size=8192, kv_cache_type="f16", streaming_mode=True,
+            override_safe_vram_gb=7.25, override_total_ram_gb=16.0
+        )
+        self.assertIn("--no-warmup", sf["flags"])
+        self.assertIn("--batch-size", sf["flags"])
+        self.assertEqual(sf["kv_cache_type"], "q4_0")
+        self.assertEqual(sf["ctx_size"], 2048)
+        self.assertNotIn("--mlock", sf["flags"])
 
 
 if __name__ == "__main__":

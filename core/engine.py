@@ -957,6 +957,79 @@ class ElzaineInferenceEngine:
             return [dict(v) for v in self._quant.jobs.values()]
 
     # ------------------------------------------------------------------
+    # Town-to-Neighborhood Layer Sharder (.elzpack) & Streaming Planner
+    # ------------------------------------------------------------------
+    def plan_streaming_for_model(
+        self,
+        filename: str,
+        storage_profile: str = "nvme_gen3",
+    ) -> Dict[str, Any]:
+        from .layer_streamer import check_airllm_available, estimate_streaming_speed
+
+        target = MODELS_DIR / Path(filename).name
+        cat_match = next((m for m in HF_STRUCTURED_CATALOG if m["name"] == filename), None)
+        param_b = float(cat_match["param_b"]) if cat_match and "param_b" in cat_match else _estimate_param_b(filename)
+        if target.is_file():
+            spec = gguf_to_arch_spec(target, fallback_param_b=param_b)
+        else:
+            sz = float(cat_match["size_gb"]) if cat_match else round(param_b * 0.58, 2)
+            spec = infer_arch_spec(param_b=param_b, weight_gb=sz, name=filename, is_moe=bool(cat_match.get("is_moe", False)) if cat_match else False)
+        est = estimate_streaming_speed(
+            model_size_gb=spec.weight_gb,
+            num_layers=spec.num_layers,
+            storage_profile=storage_profile,
+            is_moe=spec.is_moe,
+        )
+        est["offload"] = ElzaineCompatibilityEngine.compute_offload_flags(
+            spec, ctx_size=2048, kv_cache_type="q4_0", streaming_mode=True
+        )
+        est["airllm"] = check_airllm_available()
+        return est
+
+    def shard_model_to_layers(self, source_path: str) -> Dict[str, Any]:
+        """Splits a large GGUF file into bounded per-layer chunks (.elzpack) on SSD using <10 MB RAM."""
+        from .layer_streamer import shard_gguf_to_layers
+
+        if not self._is_pro():
+            return {
+                "success": False,
+                "pro_required": True,
+                "message": "Layer-by-Layer Sharder (.elzpack) requires Elzaine Pro.",
+            }
+        src = Path(source_path).expanduser().resolve()
+        if not src.is_file() or src.suffix.lower() != ".gguf":
+            return {"success": False, "message": f"Select a valid .gguf file to shard: {src}"}
+
+        src_gb = src.stat().st_size / BYTES_PER_GB
+        _, free_disk_gb, _, _ = ElzaineCompatibilityEngine.get_vault_storage_gb()
+        if free_disk_gb > 0 and (src_gb + 2.0) > free_disk_gb:
+            return {
+                "success": False,
+                "device_alert": True,
+                "message": (
+                    f"Not enough disk space to shard {src.name}: needs ~{src_gb + 2.0:.1f} GB "
+                    f"(incl. 2 GB buffer), only {free_disk_gb:.1f} GB free."
+                ),
+            }
+
+        out_dir = MODELS_DIR / f"{src.stem}.elzpack"
+        try:
+            manifest = shard_gguf_to_layers(src, out_dir)
+            return {
+                "success": True,
+                "pack_dir": str(out_dir),
+                "chunk_count": manifest["chunk_count"],
+                "max_chunk_mb": manifest["max_chunk_mb"],
+                "total_gb": manifest["total_gb"],
+                "message": (
+                    f"Sharded into {manifest['chunk_count']} layer chunks in {out_dir.name} "
+                    f"(largest single chunk: {manifest['max_chunk_mb']} MB)."
+                ),
+            }
+        except Exception as err:
+            return {"success": False, "message": f"Sharding failed: {err}"}
+
+    # ------------------------------------------------------------------
     # Managed llama-server Subprocess Lifecycle (Zero Leak)
     # ------------------------------------------------------------------
     def preflight_for_model(
@@ -978,9 +1051,13 @@ class ElzaineInferenceEngine:
 
         eff_ctx = int(ctx_size or settings.get("n_ctx") or ElzaineCompatibilityEngine.default_ctx_size())
         eff_kv = str(kv_cache_type or settings.get("kv_cache_type") or "q8_0")
-        return ElzaineCompatibilityEngine.preflight_check(
+        pf = ElzaineCompatibilityEngine.preflight_check(
             spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=self._is_pro()
         )
+        pf["device_check"] = ElzaineCompatibilityEngine.assess_device_capability(
+            spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=self._is_pro()
+        )
+        return pf
 
     def load_model(
         self,
@@ -990,6 +1067,7 @@ class ElzaineInferenceEngine:
         dual_gpu_split: bool = False,
         tensor_split: str = "",
         force_load: bool = False,
+        streaming_mode: bool = False,
     ) -> Dict[str, Any]:
         """Stops any running llama-server cleanly, checks Pre-Flight RAM Guard, and launches new server."""
         target = MODELS_DIR / Path(filename).name
@@ -1008,12 +1086,15 @@ class ElzaineInferenceEngine:
         settings = self.db.get_all_settings()
         eff_ctx = int(ctx_size or settings.get("n_ctx") or ElzaineCompatibilityEngine.default_ctx_size())
         eff_kv = str(kv_cache_type or settings.get("kv_cache_type") or "q8_0")
-        if eff_kv == "q4_0" and not is_pro:
+        if eff_kv == "q4_0" and not is_pro and not streaming_mode:
             eff_kv = "q8_0"
 
         spec = gguf_to_arch_spec(target, fallback_param_b=param_b)
         pf = ElzaineCompatibilityEngine.preflight_check(spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=is_pro)
-        if not pf["fits"] and not force_load:
+        pf["device_check"] = ElzaineCompatibilityEngine.assess_device_capability(
+            spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=is_pro
+        )
+        if not pf["fits"] and not force_load and not streaming_mode:
             return {
                 "success": False,
                 "preflight_blocked": True,
@@ -1023,13 +1104,17 @@ class ElzaineInferenceEngine:
 
         server_bin = _find_binary("llama-server")
         if server_bin is None:
+            stream_offload = ElzaineCompatibilityEngine.compute_offload_flags(
+                spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, streaming_mode=streaming_mode
+            )
             return {
                 "success": False,
                 "missing_runtime": True,
                 "preflight": pf,
+                "offload": stream_offload,
                 "message": (
                     f"llama-server binary not found. Place llama.cpp release binaries in {LLAMA_CPP_DIR} "
-                    "or on PATH. Computed optimal flags: " + pf["offload"]["cli_preview"]
+                    "or on PATH. Computed optimal flags: " + stream_offload["cli_preview"]
                 ),
             }
 
@@ -1043,6 +1128,7 @@ class ElzaineInferenceEngine:
             kv_cache_type=eff_kv,
             dual_gpu_split=use_dual,
             tensor_split=tensor_split or str(settings.get("tensor_split", "")),
+            streaming_mode=streaming_mode,
         )
         port = _find_free_port(18080)
         cmd = [

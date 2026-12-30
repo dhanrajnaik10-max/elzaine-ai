@@ -172,6 +172,9 @@
         <button class="btn btn-primary" id="btnAutoCompress" style="display:none;">
           Auto-Compress Context &amp; KV Cache
         </button>
+        <button class="btn" id="btnStreamFromSsd" style="display:none;border-color:rgba(168,85,247,0.55);color:#e9d5ff;">
+          Stream from SSD (Low RAM, Slower)
+        </button>
         <button class="btn" id="btnForceLoad" style="display:none;">Load Anyway</button>
         <button class="btn" data-close="preflightModal">Close</button>
       </div>
@@ -194,11 +197,11 @@
     </div>
   </div>
 
-  <!-- Quantization Lab Modal (Tier 2 Compress & Run) -->
+  <!-- Quantization Lab Modal (Tier 2 Compress & Run + Layer Sharder) -->
   <div class="modal-backdrop" id="quantModal">
     <div class="modal">
       <div class="modal-head">
-        <h2>Local Quantization Lab <span class="badge badge-pro">Pro</span></h2>
+        <h2>Local Quantization &amp; Streaming Lab <span class="badge badge-pro">Pro</span></h2>
         <button class="btn btn-sm" data-close="quantModal">✕</button>
       </div>
       <div class="model-card-sub" id="quantSafetyNotice">
@@ -240,8 +243,16 @@
         <input type="checkbox" id="qDeleteFp16" checked />
         Auto-delete intermediate FP16 GGUF after compression
       </label>
+      <div style="border-top:1px solid var(--border-subtle);padding-top:10px;display:flex;flex-direction:column;gap:6px;">
+        <div class="list-header" style="margin:0;">Town-to-Neighborhood Layer Sharder (<code>.elzpack</code>)</div>
+        <div class="model-card-sub">
+          Splits a huge GGUF into per-layer chunk files on SSD using &lt;10 MB RAM so only 1–2 layers stay resident in memory at once.
+        </div>
+        <div id="shardStatusBox" class="model-card-sub"></div>
+      </div>
       <div id="quantJobsList" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button class="btn" id="btnShardLayers" style="border-color:rgba(168,85,247,0.5);color:#e9d5ff;">Shard GGUF to Layers</button>
         <button class="btn btn-primary" id="btnStartQuant">Compress &amp; Run</button>
       </div>
     </div>

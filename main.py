@@ -190,6 +190,7 @@ class ElzaineDesktopAPI:
         dual_gpu_split: bool = False,
         tensor_split: str = "",
         force_load: bool = False,
+        streaming_mode: bool = False,
     ) -> Dict[str, Any]:
         return self.engine.load_model(
             filename=filename,
@@ -198,7 +199,14 @@ class ElzaineDesktopAPI:
             dual_gpu_split=dual_gpu_split,
             tensor_split=tensor_split,
             force_load=force_load,
+            streaming_mode=streaming_mode,
         )
+
+    def plan_streaming_for_model(self, filename: str, storage_profile: str = "nvme_gen3") -> Dict[str, Any]:
+        return self.engine.plan_streaming_for_model(filename, storage_profile=storage_profile)
+
+    def shard_model_to_layers(self, source_path: str) -> Dict[str, Any]:
+        return self.engine.shard_model_to_layers(source_path)
 
     def stop_model(self) -> Dict[str, Any]:
         return self.engine.stop_server()

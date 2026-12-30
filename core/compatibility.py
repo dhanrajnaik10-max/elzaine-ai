@@ -748,29 +748,34 @@ class ElzaineCompatibilityEngine:
         tensor_split: str = "",
         override_safe_vram_gb: Optional[float] = None,
         override_total_ram_gb: Optional[float] = None,
+        streaming_mode: bool = False,
     ) -> Dict[str, Any]:
-        """Generates exact optimal llama-server CLI flags for Dense and MoE models."""
+        """Generates exact optimal llama-server CLI flags for Dense, MoE, and SSD-Streamed models."""
         budget = cls.get_memory_budget()
         safe_vram = budget["safe_vram_gb"] if override_safe_vram_gb is None else max(0.0, override_safe_vram_gb)
         total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, override_total_ram_gb)
 
-        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
-        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        eff_ctx = min(int(ctx_size), 2048) if streaming_mode else int(ctx_size)
+        kv_type = "q4_0" if streaming_mode else (kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0")
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_type)
 
         # Auto step-down KV cache q8_0 -> q4_0 on tight VRAM
         if safe_vram > 0 and kv_type == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.0:
             kv_type = "q4_0"
-            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_type)
 
         flags: List[str] = [
             "--flash-attn", "on",
             "--cache-type-k", kv_type,
             "--cache-type-v", kv_type,
-            "--ctx-size", str(int(ctx_size)),
+            "--ctx-size", str(eff_ctx),
             "--mmap",
         ]
+        if streaming_mode:
+            # Demand-page layers from SSD without pre-faulting entire model into RAM
+            flags.extend(["--batch-size", "128", "--ubatch-size", "64", "--no-warmup"])
         # NEVER pass --mlock on 16 GB RAM machines
-        allow_mlock = total_ram > 20.0
+        allow_mlock = (total_ram > 20.0) and (not streaming_mode)
         if not allow_mlock and "--mlock" in flags:
             flags.remove("--mlock")
 
@@ -820,7 +825,7 @@ class ElzaineCompatibilityEngine:
             "alt_override_flag": alt_tensor_override,
             "kv_cache_type": kv_type,
             "kv_cache_gb": kv_gb,
-            "ctx_size": int(ctx_size),
+            "ctx_size": eff_ctx,
             "mmap": True,
             "mlock": False,
         }
@@ -992,30 +997,68 @@ class ElzaineCompatibilityEngine:
                 f"{live_safe_total:.1f} GB free now, short by {short_live:.1f} GB)."
             )
 
-        if "exceeds_total_hardware" in reasons or "insufficient_disk" in reasons:
+        # Town-to-Neighborhood layer-by-layer streaming feasibility (only 2 layers resident at once)
+        single_layer_gb = round(spec.weight_gb / max(spec.num_layers, 1), 3)
+        peak_streaming_ram_gb = round((single_layer_gb * 2.0) + 0.7, 2)
+        est_bw_gbps = 2.8  # NVMe Gen3 typical sequential read speed
+        effective_stream_gb = spec.weight_gb * (0.20 if spec.is_moe else 1.0)
+        est_sec_per_tok = round((effective_stream_gb / est_bw_gbps) * 1.15, 1)
+        can_stream_from_ssd = (
+            total_hardware_ceiling_gb > 0
+            and peak_streaming_ram_gb <= max(live_safe_total, total_hardware_ceiling_gb)
+            and (disk_free <= 0 or disk_required_gb <= disk_free)
+        )
+
+        if "insufficient_disk" in reasons:
             level = "unsupported"
             can_handle = False
+            streaming_recommended = False
+            label = "Too Large for Disk"
+            headline = "Device Cannot Handle This Model (Low Disk)"
+        elif "exceeds_total_hardware" in reasons and can_stream_from_ssd:
+            level = "disk_streaming"
+            can_handle = True
+            streaming_recommended = True
+            label = "SSD Stream Mode"
+            headline = "Exceeds RAM — Runs via SSD Layer Streaming (Slower)"
+            alerts.insert(
+                0,
+                f"Full model exceeds RAM+VRAM, so Elzaine can stream it layer-by-layer from SSD "
+                f"(~{peak_streaming_ram_gb:.1f} GB peak RAM, ~{est_sec_per_tok:.1f}s/token on NVMe Gen3).",
+            )
+        elif "exceeds_total_hardware" in reasons:
+            level = "unsupported"
+            can_handle = False
+            streaming_recommended = False
             label = "Too Large for Device"
             headline = "Device Cannot Handle This Model"
         elif "quant_exceeds_total_hardware" in reasons or "exceeds_live_budget" in reasons:
             level = "needs_compression"
             can_handle = True
+            streaming_recommended = can_stream_from_ssd
             label = "Needs Compression"
             headline = "Memory Warning — Compression or App Cleanup Required"
         elif (live_safe_total - live_required_gb) < 2.0:
             level = "tight"
             can_handle = True
+            streaming_recommended = False
             label = "Tight Fit"
             headline = "Runs With Tight Memory Margin"
         else:
             level = "compatible"
             can_handle = True
+            streaming_recommended = False
             label = "Compatible"
             headline = "Device Ready"
 
         max_safe_param_b = round(max(1.0, (total_hardware_ceiling_gb - COMPUTE_BUFFER_GB - 0.3) / 0.58), 1)
         return {
             "can_handle": can_handle,
+            "can_stream_from_ssd": can_stream_from_ssd,
+            "streaming_recommended": streaming_recommended,
+            "single_layer_gb": single_layer_gb,
+            "peak_streaming_ram_gb": peak_streaming_ram_gb,
+            "estimated_sec_per_token": est_sec_per_tok,
             "alert_level": level,
             "status_label": label,
             "headline": headline,

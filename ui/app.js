@@ -203,16 +203,20 @@
       const badgeCls =
         m.alert_level === "unsupported"
           ? "badge-err"
-          : m.compatibility === "Compatible"
-            ? "badge-ok"
-            : m.compatibility === "Tight Fit"
-              ? "badge-warn"
-              : "badge-err";
+          : m.alert_level === "disk_streaming"
+            ? "badge-moe"
+            : m.compatibility === "Compatible"
+              ? "badge-ok"
+              : m.compatibility === "Tight Fit"
+                ? "badge-warn"
+                : "badge-err";
       const dlBtnLabel = m.pro_locked
         ? "Unlock Pro"
         : m.alert_level === "unsupported"
           ? "⚠ Too Large"
-          : "Download";
+          : m.alert_level === "disk_streaming"
+            ? "Download (SSD Stream)"
+            : "Download";
 
       const card = document.createElement("div");
       card.className = "model-card";
@@ -314,6 +318,11 @@
         <div class="list-header">Computed llama-server Flags</div>
         <div class="code-preview">${pf.offload.cli_preview}</div>
       </div>
+      ${pf.device_check && pf.device_check.can_stream_from_ssd && !pf.fits ? `
+        <div class="msg system" style="margin-top:10px;border-color:rgba(168,85,247,0.45);background:rgba(168,85,247,0.12);color:#e9d5ff;">
+          <b>SSD Layer Streaming Available:</b> Only ~2 layers kept in RAM at once
+          (Peak RAM ~<b>${pf.device_check.peak_streaming_ram_gb} GB</b>, honest wait time ~<b>${pf.device_check.estimated_sec_per_token}s/token</b> on NVMe Gen3).
+        </div>` : ""}
       ${pf.fp16_conversion_locked ? `<div class="msg system" style="margin-top:10px;">${pf.fp16_lock_message}</div>` : ""}
       ${procs ? `
         <div style="margin-top:10px;">
@@ -322,6 +331,7 @@
         </div>` : ""}`;
 
     $("btnAutoCompress").style.display = !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
+    $("btnStreamFromSsd").style.display = filename && !pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd) ? "inline-block" : "none";
     $("btnForceLoad").style.display = filename ? "inline-block" : "none";
     openModal("preflightModal");
   }
@@ -333,7 +343,16 @@
     }
     const ctx = parseInt(opts.ctx_size || $("ctxSelect").value, 10);
     const kv = opts.kv_cache_type || $("kvSelect").value;
-    const res = await api("load_model", filename, ctx, kv, Boolean(state.license.is_pro), "", Boolean(opts.force));
+    const res = await api(
+      "load_model",
+      filename,
+      ctx,
+      kv,
+      Boolean(state.license.is_pro),
+      "",
+      Boolean(opts.force),
+      Boolean(opts.streaming_mode)
+    );
     if (res.pro_required) {
       showToast(res.message);
       openModal("licenseModal");
