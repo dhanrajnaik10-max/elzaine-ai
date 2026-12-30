@@ -457,6 +457,7 @@
         <div class="plan-box plan-pro">
           <div class="plan-box-head"><span class="tag tag-pro">Elzaine Premium (Pro)</span></div>
           <p>${ev.proSummary}</p>
+          <a href="#pricing" class="link" style="display:inline-block;margin-top:8px;font-size:12px;">See full Basic vs Pro table →</a>
         </div>
       </div>
 

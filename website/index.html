@@ -159,47 +159,135 @@
       <p class="table-note">Estimates use real Elzaine v0.0.4 memory formulas (<code>Safe_VRAM = VRAM - 0.75 GB</code>, <code>Safe_RAM = RAM - 2.5 GB</code>, <code>Compute = 1.5 GB</code>). Real speeds vary with DDR4/DDR5 bandwidth, thermals, and background apps.</p>
     </section>
 
-    <!-- Pricing -->
+    <!-- Unified Pricing & Complete Comparison Window -->
     <section id="pricing" class="section">
-      <h2>Simple One-Time Pricing</h2>
-      <p class="section-sub">Own your tools. No monthly subscriptions, no usage limits, works 100% offline once activated.</p>
-      <div class="pricing-grid">
-        <div class="card price-card">
-          <div class="price-head">
-            <h3>Elzaine Free</h3>
-            <div class="price">$0 <span>/ forever</span></div>
-          </div>
-          <ul>
-            <li>Run local GGUF models up to <b>9B parameters</b></li>
-            <li>Live 1 Hz hardware telemetry (CPU, Dual-GPU, RAM, Net)</li>
-            <li>Pre-Flight RAM Guard &amp; <b>Device Too-Large Alert</b></li>
-            <li>44-model categorized taxonomy &amp; HF Hub browser</li>
-            <li>HTTP Range resumable downloads + SHA-256 checks</li>
-            <li>Standard offline chat workspace (SQLite history)</li>
-          </ul>
-          <a class="btn btn-outline full" href="https://github.com/dhanrajnaik10-max/elzaine-ai/releases/download/v0.0.4/ElzaineAI-Setup-v0.0.4.exe">Download Free</a>
-        </div>
+      <h2>Choose Your Plan — Pay Once, Own Forever</h2>
+      <p class="section-sub">Stop paying monthly fees for AI you never own. Unlock the full power of the laptop you already bought.</p>
 
-        <div class="card price-card featured">
-          <div class="ribbon">Most Popular • Lifetime</div>
-          <div class="price-head">
-            <h3>Elzaine Pro</h3>
-            <div class="price">$15 <span>Global</span> / ₹799 <span>India</span></div>
-            <div class="price-sub">One-time payment • Offline Ed25519 / Lemon Squeezy Key</div>
-          </div>
-          <ul>
-            <li>Everything in Free, plus:</li>
-            <li><b>20B–50B Auto-Compression &amp; MoE Offloading</b> (<code>--n-cpu-moe</code>)</li>
-            <li><b>SSD Layer Streaming (70B–405B+)</b> via <code>--no-warmup</code> &amp; <code>.elzpack</code> sharder</li>
-            <li><b>Local Quantization Lab</b> (Compress &amp; Run custom models)</li>
-            <li><b>Dual-GPU Tensor Splitting &amp; <code>q4_0</code> KV Compression</b></li>
-            <li><b>Local OpenAI-Compatible API Server</b> (VS Code / Cursor / scripts)</li>
-          </ul>
-          <div class="pay-btns">
-            <a class="btn btn-primary full" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Buy Global — $15 (Cards / PayPal)</a>
-            <a class="btn btn-outline full" href="https://pages.razorpay.com/elzaine-ai-pro" target="_blank" rel="noopener">Buy India — ₹799 (UPI / RuPay / Cards)</a>
-          </div>
+      <!-- Honest Price Anchor -->
+      <div class="anchor-bar">
+        <span class="anchor-old">Cloud AI Subscriptions: <s>$20/mo ($240/year)</s></span>
+        <span class="anchor-arrow">→</span>
+        <span class="anchor-new">Elzaine Pro: <b>$15 Global / ₹799 India — Once</b> (Save 90%+ in Year 1)</span>
+      </div>
+
+      <!-- All-in-One Comparison Window -->
+      <div class="cmp-window">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th class="cmp-feat-col">Feature &amp; Hardware Unlock</th>
+              <th class="cmp-basic-col">
+                <div class="cmp-tier-name">Elzaine Basic</div>
+                <div class="cmp-price-sm">$0 <span>/ forever</span></div>
+                <div class="cmp-tier-note">Try local AI on small models</div>
+              </th>
+              <th class="cmp-pro-col">
+                <div class="cmp-rec-badge">★ Best Value • Recommended</div>
+                <div class="cmp-tier-name">Elzaine Pro</div>
+                <div class="cmp-price-lg">$15 <span>Global</span> / ₹799 <span>India</span></div>
+                <div class="cmp-tier-note pro-note">One-time lifetime license • Works 100% offline</div>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Max AI Model Size</b><div class="cell-sub">Run frontier-class intelligence privately</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-limit">Capped at 9B</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ 20B – 405B+ Unlocked</span></td>
+            </tr>
+            <tr>
+              <td><b>Smart Quantization Routing</b><div class="cell-sub">Auto-picks optimal <code>?blobs=true</code> GGUF</div></td>
+              <td class="cmp-basic-cell">Basic (<code>Q4_K_M</code>)</td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Full (<code>Q4</code> / <code>IQ3</code> / <code>IQ2</code> imatrix)</span></td>
+            </tr>
+            <tr>
+              <td><b>MoE Expert Offloading</b><div class="cell-sub">Fast sparse 30B–141B models via <code>--n-cpu-moe</code></div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>SSD Layer Streaming (<code>.elzpack</code>)</b><div class="cell-sub">Run 70B–405B+ on 16 GB RAM (~2 layers at a time)</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>Local Quantization Lab</b><div class="cell-sub">Compress custom Safetensors / FP16 models locally</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included (auto FP16 cleanup)</span></td>
+            </tr>
+            <tr>
+              <td><b>KV-Cache Memory Compression</b><div class="cell-sub">Slash context RAM by 50–75%</div></td>
+              <td class="cmp-basic-cell"><code>q8_0</code> / <code>f16</code> only</td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ <code>q4_0</code> + <code>q8_0</code> + <code>f16</code></span></td>
+            </tr>
+            <tr>
+              <td><b>Dual-GPU Tensor Splitting</b><div class="cell-sub">Combine VRAM across multiple GPUs</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>Local OpenAI-Compatible API</b><div class="cell-sub">Plug directly into VS Code, Cursor &amp; scripts</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included (<code>/v1/chat/completions</code>)</span></td>
+            </tr>
+            <tr>
+              <td><b>Pre-Flight RAM Guard &amp; Too-Large Alert</b><div class="cell-sub">Prevents OOM crashes &amp; wasted downloads</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-check-muted">✓ Included</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>1 Hz Telemetry &amp; SQLite Chat Vault</b><div class="cell-sub">Live CPU/GPU/RAM/Disk/Net + local history</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-check-muted">✓ Included</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>Resumable HF Downloads + SHA-256</b><div class="cell-sub">44-model taxonomy + Pause/Resume + verification</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-check-muted">✓ Included</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+            </tr>
+            <tr>
+              <td><b>Future Android Companion APK</b><div class="cell-sub">Same offline Ed25519 key when APK ships</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-limit">Waitlist only</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Unlocked at launch</span></td>
+            </tr>
+            <tr class="cmp-cta-row">
+              <td>
+                <div class="cmp-cta-hint">Instant download • No account required</div>
+              </td>
+              <td class="cmp-basic-cell">
+                <a class="btn btn-outline full btn-sm" href="https://github.com/dhanrajnaik10-max/elzaine-ai/releases/download/v0.0.4/ElzaineAI-Setup-v0.0.4.exe">Download Basic ($0)</a>
+              </td>
+              <td class="cmp-pro-cell">
+                <div class="pay-btns">
+                  <a class="btn btn-primary full" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Get Pro — $15 Global (Cards / PayPal)</a>
+                  <a class="btn btn-pro-upi full btn-sm" href="https://pages.razorpay.com/elzaine-ai-pro" target="_blank" rel="noopener">Get Pro — ₹799 India (UPI / RuPay / Cards)</a>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Clear Verdict Card -->
+      <div class="verdict-card">
+        <div>
+          <div class="verdict-label">Which One Is Better?</div>
+          <h3>Elzaine Pro wins easily if you want real desktop AI power — not just a toy 8B demo.</h3>
+          <p><b>Pick Basic ($0)</b> if you only need fast everyday chat on 3B–9B models. <b>Pick Pro ($15 / ₹799 once)</b> if you want 20B–405B+ reasoning, custom model quantization, <code>q4_0</code> memory compression, SSD Layer Streaming, and a private local API for VS Code/Cursor — all for <b>less than one single month</b> of a cloud subscription.</p>
         </div>
+        <div class="verdict-cta">
+          <a class="btn btn-primary btn-lg" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Upgrade to Pro</a>
+          <span class="verdict-sub">Instant License Key • No Subscription</span>
+        </div>
+      </div>
+
+      <!-- Risk Reversal & Trust Strip -->
+      <div class="trust-strip">
+        <span>🛡️ 14-Day Money-Back Guarantee</span>
+        <span>🔒 100% Offline Ed25519 Activation</span>
+        <span>💳 One-Time Payment — Zero Auto-Renewal</span>
+        <span>🚫 Zero Cloud Tracking or Telemetry</span>
       </div>
     </section>
 
