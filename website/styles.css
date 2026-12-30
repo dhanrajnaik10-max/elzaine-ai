@@ -76,7 +76,7 @@ main, .footer { position: relative; z-index: 1; max-width: 1120px; margin: 0 aut
 .section-sub { text-align: center; color: var(--muted); max-width: 680px; margin: 8px auto 32px; font-size: 14.5px; }
 
 .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 24px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
 
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
@@ -86,7 +86,7 @@ main, .footer { position: relative; z-index: 1; max-width: 1120px; margin: 0 aut
 .card p { color: var(--muted); font-size: 13.5px; }
 .step-num { font-size: 12px; font-weight: 800; color: var(--blue); letter-spacing: 0.08em; margin-bottom: 8px; }
 
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #93c5fd; background: rgba(0, 0, 0, 0.35); padding: 1px 5px; border-radius: 5px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #93c5fd; background: rgba(0, 0, 0, 0.35); padding: 1px 5px; border-radius: 5px; white-space: nowrap; }
 
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 table { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 13px; }
@@ -124,4 +124,5 @@ th { color: var(--muted); font-weight: 600; background: rgba(255, 255, 255, 0.02
 
 @media (max-width: 680px) {
   .nav-links { display: none; }
+  .grid-2 { grid-template-columns: 1fr; }
 }
