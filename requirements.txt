@@ -1,0 +1,20 @@
+# Elzaine AI v0.0.4 — Pinned Runtime Dependencies
+# Keep minimal for <150-200 MB idle RAM footprint.
+
+# Desktop native webview shell
+pywebview==5.3.2
+
+# Hardware telemetry (CPU, RAM, Disk, Network, Process list)
+psutil==6.1.0
+
+# NVIDIA NVML GPU telemetry & exact VRAM headroom (optional on non-NVIDIA hosts)
+nvidia-ml-py==12.560.30
+
+# Offline Ed25519 cryptographic license verification & local cache protection
+cryptography==43.0.3
+
+# Lightweight WebSocket client/server support (core/ws_telemetry.py also has stdlib fallback)
+websockets==13.1
+
+# Optional: image optimization & icon generation during packaging
+Pillow==11.0.0

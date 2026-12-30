@@ -1,0 +1,285 @@
+"""Comprehensive verification suite for Elzaine AI v0.0.4."""
+
+import base64
+import json
+import os
+import socket
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+
+from core.compatibility import (
+    BYTES_PER_GB,
+    COMPUTE_BUFFER_GB,
+    ElzaineCompatibilityEngine,
+    ModelArchSpec,
+)
+from core.db import ElzaineDB
+from core.engine import ElzaineInferenceEngine
+from core.gguf_meta import read_gguf_metadata, verify_gguf_magic
+from core.licensing import ElzaineLicenseManager
+from core.ws_telemetry import WebSocketTelemetryServer
+
+
+def _b64url(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).decode("ascii").rstrip("=")
+
+
+def _write_minimal_gguf(path: Path, arch: str = "qwen2moe", layers: int = 48, experts: int = 128) -> None:
+    def _s(text: str) -> bytes:
+        raw = text.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    kvs = [
+        ("general.architecture", 8, _s(arch)),
+        (f"{arch}.block_count", 4, struct.pack("<I", layers)),
+        (f"{arch}.attention.head_count", 4, struct.pack("<I", 16)),
+        (f"{arch}.attention.head_count_kv", 4, struct.pack("<I", 4)),
+        (f"{arch}.attention.key_length", 4, struct.pack("<I", 128)),
+        (f"{arch}.expert_count", 4, struct.pack("<I", experts)),
+    ]
+    buf = bytearray(b"GGUF")
+    buf.extend(struct.pack("<IQQ", 3, 0, len(kvs)))
+    for k, vtype, vbytes in kvs:
+        buf.extend(_s(k))
+        buf.extend(struct.pack("<I", vtype))
+        buf.extend(vbytes)
+    # Pad to >64KB so magic helper passes min size if tested
+    buf.extend(b"\x00" * 1024)
+    path.write_bytes(bytes(buf))
+
+
+class TestElzaineV004(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        self.db = ElzaineDB(self.tmp_path / "test.db")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_sqlite_strips_bloated_base64_and_persists_state(self) -> None:
+        self.db.update_settings({
+            "n_ctx": 8192,
+            "bg_image": "data:image/jpeg;base64," + ("A" * 10000),
+            "api_keys": {"gemini": "should-be-stripped"},
+        })
+        s = self.db.get_all_settings()
+        self.assertEqual(s["n_ctx"], 8192)
+        self.assertNotIn("bg_image", s)
+        self.assertNotIn("api_keys", s)
+
+        self.db.append_chat("hi", "hello", profession="engineer", model_name="qwen.gguf")
+        hist = self.db.get_chat_history()
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["assistant"], "hello")
+
+    def test_kv_cache_exact_formula(self) -> None:
+        # 32 layers * 2 * 8 kv_heads * 128 head_dim * bytes_per_elem * 4096 ctx
+        f16 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "f16")
+        q8 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "q8_0")
+        q4 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "q4_0")
+        self.assertEqual(f16, 32 * 2 * 8 * 128 * 2 * 4096)
+        self.assertAlmostEqual(q8 / f16, 1.0625 / 2.0, places=4)
+        self.assertAlmostEqual(q4 / f16, 0.5625 / 2.0, places=4)
+
+    def test_dense_and_moe_offload_flags(self) -> None:
+        dense = ModelArchSpec(param_b=24.0, weight_gb=10.7, num_layers=40, num_kv_heads=8, head_dim=128)
+        d_out = ElzaineCompatibilityEngine.compute_offload_flags(
+            dense, ctx_size=4096, kv_cache_type="q8_0", override_safe_vram_gb=7.25, override_total_ram_gb=16.0
+        )
+        self.assertIn("--flash-attn", d_out["flags"])
+        self.assertIn("--mmap", d_out["flags"])
+        self.assertNotIn("--mlock", d_out["flags"])
+        self.assertIn("-ngl", d_out["flags"])
+        self.assertEqual(d_out["offload_mode"], "dense_hybrid")
+        self.assertGreater(d_out["n_gpu_layers"], 0)
+        self.assertLess(d_out["n_gpu_layers"], 40)
+
+        moe = ModelArchSpec(param_b=30.0, weight_gb=11.4, num_layers=48, num_kv_heads=4, head_dim=128, expert_count=128)
+        m_out = ElzaineCompatibilityEngine.compute_offload_flags(
+            moe, ctx_size=4096, kv_cache_type="q8_0", override_safe_vram_gb=7.25, override_total_ram_gb=16.0
+        )
+        self.assertIn("--n-cpu-moe", m_out["flags"])
+        self.assertEqual(m_out["n_gpu_layers"], 99)
+        self.assertGreater(m_out["n_cpu_moe"], 0)
+        self.assertEqual(m_out["offload_mode"], "moe_hybrid")
+
+    def test_quant_tier_selection(self) -> None:
+        q4 = ElzaineCompatibilityEngine.select_optimal_quant(8.0, available_budget_gb=6.0)
+        q3 = ElzaineCompatibilityEngine.select_optimal_quant(24.0, available_budget_gb=10.2)
+        q2 = ElzaineCompatibilityEngine.select_optimal_quant(32.0, available_budget_gb=9.8)
+        self.assertEqual(q4["quant"], "Q4_K_M")
+        self.assertIn(q3["quant"], ("IQ3_M", "IQ3_XS"))
+        self.assertIn(q2["quant"], ("IQ2_M", "IQ2_XXS"))
+
+    def test_gguf_metadata_parser(self) -> None:
+        gpath = self.tmp_path / "sample.gguf"
+        _write_minimal_gguf(gpath, arch="qwen2moe", layers=48, experts=128)
+        meta = read_gguf_metadata(gpath)
+        self.assertTrue(meta["valid"])
+        self.assertEqual(meta["architecture"], "qwen2moe")
+        self.assertEqual(meta["num_layers"], 48)
+        self.assertEqual(meta["expert_count"], 128)
+        self.assertTrue(meta["is_moe"])
+        self.assertTrue(verify_gguf_magic(gpath, min_bytes=64))
+
+    def test_ed25519_offline_license_and_gating(self) -> None:
+        priv = Ed25519PrivateKey.generate()
+        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
+
+        # Free by default
+        self.assertFalse(mgr.is_pro())
+        self.assertFalse(mgr.has_feature("quantization_lab"))
+        self.assertTrue(mgr.has_feature("models_up_to_9b"))
+
+        # Issue valid lifetime Pro key
+        payload = {"tier": "pro", "email": "buyer@example.com", "expires_at": None}
+        pb = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        sig = priv.sign(pb)
+        key = f"ELZ1.{_b64url(pb)}.{_b64url(sig)}"
+
+        res = mgr.activate_license_key(key)
+        self.assertTrue(res["success"], res)
+        self.assertTrue(mgr.is_pro())
+        self.assertTrue(mgr.has_feature("large_models_20b_50b"))
+        self.assertTrue(mgr.has_feature("openai_api_server"))
+
+        # Tampered key must fail
+        bad_key = key[:-2] + ("AA" if key[-2:] != "AA" else "BB")
+        bad_res = mgr.activate_license_key(bad_key)
+        self.assertFalse(bad_res["success"])
+
+    def test_websocket_1hz_telemetry_server(self) -> None:
+        ws = WebSocketTelemetryServer(snapshot_fn=lambda: {"cpu_percent": 12.3, "ok": True}, port=0, interval_sec=0.5)
+        ws.start()
+        try:
+            with socket.create_connection(("127.0.0.1", ws.port), timeout=2.0) as sock:
+                key = base64.b64encode(b"0123456789abcdef").decode("ascii")
+                req = (
+                    f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{ws.port}\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                ).encode("ascii")
+                sock.sendall(req)
+                buf = sock.recv(4096)
+                self.assertIn(b"101 Switching Protocols", buf)
+                # Verify first pushed JSON frame contains our telemetry payload
+                hdr_end = buf.find(b"\r\n\r\n") + 4
+                frame = buf[hdr_end:]
+                if not frame:
+                    frame = sock.recv(4096)
+                self.assertEqual(frame[0], 0x81)
+                plen = frame[1] & 0x7F
+                data = json.loads(frame[2 : 2 + plen].decode("utf-8"))
+                self.assertTrue(data["ok"])
+        finally:
+            ws.stop()
+
+    def test_engine_blocks_pro_features_on_free_tier(self) -> None:
+        mgr = ElzaineLicenseManager(self.db)
+        eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
+        try:
+            dl_res = eng.start_download("Qwen2.5-32B-Instruct-IQ2_M.gguf", repo_id="bartowski/Qwen2.5-32B-Instruct-GGUF")
+            self.assertFalse(dl_res["success"])
+            self.assertTrue(dl_res.get("pro_required"))
+            api_res = eng.toggle_openai_api_server(True, port=18899)
+            self.assertFalse(api_res["success"])
+            self.assertTrue(api_res.get("pro_required"))
+            gen_res = eng.generate_response("Hello")
+            self.assertFalse(gen_res["success"])
+            self.assertTrue(gen_res.get("no_model_loaded"))
+        finally:
+            eng.shutdown()
+
+    def test_device_capability_alerts_and_download_guard(self) -> None:
+        # 1a. 141B MoE model on 8 GB VRAM + 16 GB RAM laptop -> physically impossible even at IQ2_XXS
+        huge = ModelArchSpec(param_b=141.0, weight_gb=78.0, num_layers=56, num_kv_heads=8, head_dim=128, expert_count=8)
+        dc_huge = ElzaineCompatibilityEngine.assess_device_capability(
+            huge,
+            override_total_ram_gb=16.0,
+            override_available_ram_gb=11.0,
+            override_total_vram_gb=8.0,
+            override_free_vram_gb=7.5,
+            override_disk_free_gb=100.0,
+        )
+        self.assertFalse(dc_huge["can_handle"])
+        self.assertEqual(dc_huge["alert_level"], "unsupported")
+        self.assertIn("exceeds_total_hardware", dc_huge["reasons"])
+
+        # 1b. 70B Q4_K_M (40 GB) on 8+16 -> this specific quant exceeds total ceiling (needs extreme IQ2_XXS compression)
+        q4_70b = ModelArchSpec(param_b=70.0, weight_gb=40.0, num_layers=80, num_kv_heads=8, head_dim=128)
+        dc_70b = ElzaineCompatibilityEngine.assess_device_capability(
+            q4_70b,
+            override_total_ram_gb=16.0,
+            override_available_ram_gb=11.0,
+            override_total_vram_gb=8.0,
+            override_free_vram_gb=7.5,
+            override_disk_free_gb=100.0,
+        )
+        self.assertEqual(dc_70b["alert_level"], "needs_compression")
+        self.assertIn("quant_exceeds_total_hardware", dc_70b["reasons"])
+
+        # 2. 8B model with insufficient disk space -> unsupported alert
+        med = ModelArchSpec(param_b=8.0, weight_gb=4.9, num_layers=32, num_kv_heads=8, head_dim=128)
+        dc_disk = ElzaineCompatibilityEngine.assess_device_capability(
+            med,
+            disk_needed_gb=4.9,
+            override_total_ram_gb=16.0,
+            override_available_ram_gb=12.0,
+            override_total_vram_gb=8.0,
+            override_free_vram_gb=7.5,
+            override_disk_free_gb=5.0,
+        )
+        self.assertFalse(dc_disk["can_handle"])
+        self.assertIn("insufficient_disk", dc_disk["reasons"])
+
+        # 3. 24B model on 8+16 laptop with only 6 GB RAM free right now -> needs_compression
+        mid24 = ModelArchSpec(param_b=24.0, weight_gb=10.7, num_layers=40, num_kv_heads=8, head_dim=128)
+        dc_comp = ElzaineCompatibilityEngine.assess_device_capability(
+            mid24,
+            override_total_ram_gb=16.0,
+            override_available_ram_gb=6.0,
+            override_total_vram_gb=8.0,
+            override_free_vram_gb=6.5,
+            override_disk_free_gb=80.0,
+        )
+        self.assertTrue(dc_comp["can_handle"])
+        self.assertEqual(dc_comp["alert_level"], "needs_compression")
+
+        # 4. start_download blocks unsupportable model before downloading & suggests alternatives
+        mgr = ElzaineLicenseManager(self.db)
+        eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
+        try:
+            res = eng.start_download(
+                model_name="Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+                size_gb=4.9,
+                repo_id="bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+                override_hardware={
+                    "total_ram_gb": 8.0,
+                    "available_ram_gb": 3.5,
+                    "total_vram_gb": 0.0,
+                    "free_vram_gb": 0.0,
+                    "disk_free_gb": 3.0,
+                },
+            )
+            self.assertFalse(res["success"])
+            self.assertTrue(res.get("device_alert"))
+            self.assertEqual(res.get("alert_level"), "unsupported")
+            self.assertIn("alternatives", res)
+        finally:
+            eng.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

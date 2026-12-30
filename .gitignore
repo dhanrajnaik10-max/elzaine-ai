@@ -1,0 +1,44 @@
+# Python & virtual environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Packaging & build outputs
+build/
+dist/
+package/
+*.spec.bak
+
+# Local AI models & temporary downloads (never commit multi-GB weights)
+models/*
+!models/.gitkeep
+*.gguf
+*.gguf.part
+*.safetensors
+*.imatrix
+*.dat
+*.state
+
+# Native runtime binaries downloaded/built per platform
+tools/llama-cpp/*
+!tools/llama-cpp/.gitkeep
+
+# Local user data, databases, wallpapers & secrets
+data/elzaine.db
+data/elzaine.db-wal
+data/elzaine.db-shm
+data/custom_bg.*
+data/users.csv
+data/feedback.json
+*.pem
+*.key
+.env
+.env.*
+
+# OS noise
+.DS_Store
+Thumbs.db

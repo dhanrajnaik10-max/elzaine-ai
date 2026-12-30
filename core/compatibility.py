@@ -1,0 +1,1120 @@
+"""
+Elzaine AI v0.0.4 — Hardware Telemetry, Memory Budget & Quantization Optimizer
+===============================================================================
+Provides real (zero-mock) hardware discovery, 1 Hz telemetry snapshots,
+exact KV-cache byte math, Pre-Flight RAM Guard with top-5 RAM-hungry processes,
+16 GB RAM safety lock, smart quant selection, and Dense/MoE llama-server flags.
+"""
+
+from dataclasses import dataclass
+import logging
+import math
+import os
+import platform
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from . import MODELS_DIR
+
+try:
+    import psutil  # type: ignore
+except ImportError:
+    psutil = None
+
+try:
+    import pynvml  # type: ignore
+    NVML_AVAILABLE = True
+except ImportError:
+    pynvml = None
+    NVML_AVAILABLE = False
+
+try:
+    import winreg  # type: ignore
+except ImportError:
+    winreg = None
+
+logger = logging.getLogger("elzaine.compatibility")
+
+BYTES_PER_GB: float = float(1024 ** 3)
+BYTES_PER_MB: float = float(1024 ** 2)
+
+# Memory safety constants (from v0.0.4 spec)
+VRAM_HEADROOM_GB: float = 0.75
+RAM_HEADROOM_GB: float = 2.50
+COMPUTE_BUFFER_GB: float = 1.50
+
+# Exact KV-cache element byte sizes (effective bytes/element incl. block scales)
+KV_BYTES_PER_ELEM: Dict[str, float] = {
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 1.0625,
+    "q4_0": 0.5625,
+}
+
+# Approximate GB per billion parameters per quantization format
+QUANT_GB_PER_B: Dict[str, float] = {
+    "F16": 2.0,
+    "Q8_0": 1.06,
+    "Q6_K": 0.82,
+    "Q5_K_M": 0.72,
+    "Q4_K_M": 0.58,
+    "IQ4_XS": 0.53,
+    "Q3_K_M": 0.48,
+    "IQ3_M": 0.42,
+    "IQ3_XS": 0.38,
+    "IQ2_M": 0.32,
+    "IQ2_XS": 0.29,
+    "IQ2_XXS": 0.25,
+}
+
+# Preferred order from highest fidelity to tightest compression
+QUANT_PRIORITY: List[str] = [
+    "Q4_K_M",
+    "IQ4_XS",
+    "IQ3_M",
+    "IQ3_XS",
+    "IQ2_M",
+    "IQ2_XXS",
+]
+
+
+@dataclass
+class ModelArchSpec:
+    """Architecture metadata used for exact KV-cache and offloading math."""
+
+    param_b: float = 7.0
+    weight_gb: float = 4.5
+    num_layers: int = 32
+    num_kv_heads: int = 8
+    head_dim: int = 128
+    expert_count: int = 0
+    active_experts: int = 0
+    architecture: str = "llama"
+    quant: str = "Q4_K_M"
+    native_ctx: int = 32768
+
+    @property
+    def is_moe(self) -> bool:
+        return self.expert_count > 1
+
+
+def infer_arch_spec(
+    param_b: float = 7.0,
+    weight_gb: float = 4.5,
+    name: str = "",
+    is_moe: bool = False,
+) -> ModelArchSpec:
+    """Infers sensible layer/KV-head defaults when a GGUF file isn't local yet."""
+    lower = name.lower()
+    detected_moe = is_moe or any(
+        tok in lower for tok in ("moe", "mixtral", "8x7b", "8x22b", "a3b", "a2.4b", "v2-lite")
+    )
+    if param_b >= 45:
+        layers, kv_heads, head_dim = 64, 8, 128
+    elif param_b >= 28:
+        layers, kv_heads, head_dim = (48, 4, 128) if detected_moe else (64, 8, 128)
+    elif param_b >= 20:
+        layers, kv_heads, head_dim = 40, 8, 128
+    elif param_b >= 12:
+        layers, kv_heads, head_dim = 40, 8, 128
+    elif param_b >= 6.5:
+        layers, kv_heads, head_dim = 32, 8, 128 if "7b" not in lower else 128
+    elif param_b >= 3.0:
+        layers, kv_heads, head_dim = 28, 8, 128
+    else:
+        layers, kv_heads, head_dim = 22, 4, 64
+
+    return ModelArchSpec(
+        param_b=max(param_b, 0.1),
+        weight_gb=max(weight_gb, 0.05),
+        num_layers=layers,
+        num_kv_heads=kv_heads,
+        head_dim=head_dim,
+        expert_count=8 if detected_moe else 0,
+        active_experts=2 if detected_moe else 0,
+    )
+
+
+class _TelemetryState:
+    last_net_bytes: Optional[Tuple[int, int]] = None
+    last_net_time: float = 0.0
+    last_cpu_times: Optional[Tuple[int, int]] = None
+    non_nvidia_adapters: List[str] = []
+    nvml_ready: bool = False
+
+
+def _discover_display_adapters() -> List[str]:
+    """Discovers real non-NVIDIA display adapters without hardcoding fake models."""
+    adapters: List[str] = []
+    system = platform.system()
+
+    if system == "Windows" and winreg is not None:
+        reg_path = (
+            r"SYSTEM\CurrentControlSet\Control\Class"
+            r"\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        )
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path) as base_key:
+                for idx in range(16):
+                    try:
+                        with winreg.OpenKey(base_key, f"{idx:04d}") as sub_key:
+                            desc, _ = winreg.QueryValueEx(sub_key, "DriverDesc")
+                            clean = str(desc).strip()
+                            if clean and "microsoft basic" not in clean.lower() and clean not in adapters:
+                                adapters.append(clean)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    elif system == "Linux":
+        if shutil.which("lspci"):
+            try:
+                proc = subprocess.run(
+                    ["lspci"],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                    check=False,
+                )
+                for line in proc.stdout.splitlines():
+                    low = line.lower()
+                    if any(k in low for k in ("vga compatible", "3d controller", "display controller")):
+                        parts = line.split(":", 2)
+                        name = parts[-1].strip() if len(parts) >= 3 else line.strip()
+                        if name and name not in adapters:
+                            adapters.append(name)
+            except Exception:
+                pass
+    return adapters
+
+
+def _init_telemetry() -> None:
+    if psutil is not None:
+        try:
+            psutil.cpu_percent(interval=None)
+            io = psutil.net_io_counters()
+            _TelemetryState.last_net_bytes = (io.bytes_recv, io.bytes_sent)
+            _TelemetryState.last_net_time = time.monotonic()
+        except Exception:
+            pass
+    else:
+        _TelemetryState.last_cpu_times = _read_proc_cpu_times()
+        _TelemetryState.last_net_bytes = _read_proc_net_bytes()
+        _TelemetryState.last_net_time = time.monotonic()
+
+    if NVML_AVAILABLE and pynvml is not None:
+        try:
+            pynvml.nvmlInit()
+            _TelemetryState.nvml_ready = True
+        except Exception:
+            _TelemetryState.nvml_ready = False
+
+    _TelemetryState.non_nvidia_adapters = _discover_display_adapters()
+
+
+def _read_proc_meminfo() -> Tuple[float, float]:
+    """Pure-Python Linux /proc/meminfo fallback returning (total_gb, avail_gb)."""
+    meminfo: Dict[str, int] = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    meminfo[parts[0].rstrip(":")] = int(parts[1]) * 1024
+        total = meminfo.get("MemTotal", 0)
+        avail = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        if total > 0:
+            return round(total / BYTES_PER_GB, 2), round(avail / BYTES_PER_GB, 2)
+    except OSError:
+        pass
+    return 0.0, 0.0
+
+
+def _read_proc_cpu_times() -> Optional[Tuple[int, int]]:
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            first = f.readline().split()
+        if first and first[0] == "cpu":
+            vals = [int(v) for v in first[1:]]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            total = sum(vals)
+            return idle, total
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _read_proc_cpu_freq_ghz() -> float:
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("cpu MHz"):
+                    mhz = float(line.split(":", 1)[1].strip())
+                    return round(mhz / 1000.0, 2)
+    except (OSError, ValueError):
+        pass
+    return 0.0
+
+
+def _read_proc_net_bytes() -> Optional[Tuple[int, int]]:
+    try:
+        rx, tx = 0, 0
+        with open("/proc/net/dev", "r", encoding="utf-8") as f:
+            for line in f.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                iface, rest = line.split(":", 1)
+                if iface.strip() == "lo":
+                    continue
+                cols = rest.split()
+                if len(cols) >= 9:
+                    rx += int(cols[0])
+                    tx += int(cols[8])
+        return rx, tx
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _format_speed(bytes_sec: float) -> str:
+    val = max(bytes_sec, 0.0)
+    if val >= BYTES_PER_MB:
+        return f"{val / BYTES_PER_MB:.1f} MB/s"
+    return f"{val / 1024.0:.1f} KB/s"
+
+
+_init_telemetry()
+
+
+class ElzaineCompatibilityEngine:
+    """Real-time hardware monitor, memory budget calculator, and offload planner."""
+
+    # ------------------------------------------------------------------
+    # Live Hardware Probes
+    # ------------------------------------------------------------------
+    @staticmethod
+    def get_system_ram_gb() -> Tuple[float, float]:
+        """Returns (total_ram_gb, available_ram_gb)."""
+        if psutil is not None:
+            try:
+                mem = psutil.virtual_memory()
+                return (
+                    round(mem.total / BYTES_PER_GB, 2),
+                    round(mem.available / BYTES_PER_GB, 2),
+                )
+            except Exception as err:
+                logger.debug("psutil RAM read failed: %s", err)
+        return _read_proc_meminfo()
+
+    @classmethod
+    def get_memory_metrics(cls) -> Dict[str, Any]:
+        total_gb, avail_gb = cls.get_system_ram_gb()
+        used_gb = round(max(total_gb - avail_gb, 0.0), 2)
+        pct = round((used_gb / total_gb) * 100.0, 1) if total_gb > 0 else 0.0
+        safe_ram_gb = round(max(0.0, avail_gb - RAM_HEADROOM_GB), 2)
+        return {
+            "total_ram": total_gb,
+            "total_ram_str": f"{total_gb:.1f} GB",
+            "free_ram": avail_gb,
+            "free_ram_str": f"{avail_gb:.1f} GB",
+            "used_ram": used_gb,
+            "used_ram_str": f"{used_gb:.1f} GB",
+            "safe_ram": safe_ram_gb,
+            "safe_ram_str": f"{safe_ram_gb:.1f} GB",
+            "ram_percent": pct,
+            "ram_percent_str": f"{pct:.1f}%",
+        }
+
+    @staticmethod
+    def get_cpu_metrics() -> Dict[str, Any]:
+        cores = os.cpu_count() or 1
+        pct = 0.0
+        freq_ghz = 0.0
+
+        if psutil is not None:
+            try:
+                pct = round(float(psutil.cpu_percent(interval=None)), 1)
+                freq = psutil.cpu_freq()
+                if freq and freq.current:
+                    raw = float(freq.current)
+                    freq_ghz = round(raw / 1000.0 if raw > 100.0 else raw, 2)
+            except Exception:
+                pass
+        else:
+            cur = _read_proc_cpu_times()
+            prev = _TelemetryState.last_cpu_times
+            if cur and prev and cur[1] > prev[1]:
+                d_idle = cur[0] - prev[0]
+                d_total = cur[1] - prev[1]
+                pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0)), 1)
+            _TelemetryState.last_cpu_times = cur
+            freq_ghz = _read_proc_cpu_freq_ghz()
+
+        return {
+            "cpu_percent": pct,
+            "cpu_percent_str": f"{pct:.1f}%",
+            "cpu_freq_ghz": freq_ghz,
+            "cpu_freq_str": f"{freq_ghz:.2f} GHz" if freq_ghz > 0 else "N/A",
+            "cpu_cores": cores,
+            "cpu_cores_str": f"{cores} Cores",
+        }
+
+    @staticmethod
+    def get_gpu_metrics() -> Dict[str, Any]:
+        """Returns real GPU list, free/total VRAM, and formatted multi-GPU string."""
+        gpus: List[Dict[str, Any]] = []
+        total_vram_gb = 0.0
+        free_vram_gb = 0.0
+        has_nvidia = False
+
+        if _TelemetryState.nvml_ready and pynvml is not None:
+            try:
+                count = pynvml.nvmlDeviceGetCount()
+                for idx in range(count):
+                    handle = pynvml.nvmlDeviceGetHandleByIndex(idx)
+                    raw_name = pynvml.nvmlDeviceGetName(handle)
+                    name = (
+                        raw_name.decode("utf-8", errors="replace")
+                        if isinstance(raw_name, bytes)
+                        else str(raw_name)
+                    )
+                    short_name = (
+                        name.replace("NVIDIA GeForce ", "")
+                        .replace(" Laptop GPU", "")
+                        .strip()
+                    )
+                    util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+                    mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                    v_total = round(mem.total / BYTES_PER_GB, 2)
+                    v_used = round(mem.used / BYTES_PER_GB, 2)
+                    v_free = round(mem.free / BYTES_PER_GB, 2)
+                    total_vram_gb += v_total
+                    free_vram_gb += v_free
+                    gpus.append(
+                        {
+                            "index": idx,
+                            "name": short_name,
+                            "vendor": "nvidia",
+                            "dedicated": True,
+                            "util_pct": float(util.gpu),
+                            "vram_used_gb": v_used,
+                            "vram_free_gb": v_free,
+                            "vram_total_gb": v_total,
+                            "label": f"{short_name}: {util.gpu}% ({v_used:.1f}/{v_total:.1f} GB)",
+                        }
+                    )
+                    has_nvidia = True
+            except Exception as err:
+                logger.debug("NVML query error: %s", err)
+
+        for adapter in _TelemetryState.non_nvidia_adapters:
+            low = adapter.lower()
+            if "nvidia" in low:
+                if not has_nvidia:
+                    gpus.append(
+                        {
+                            "index": len(gpus),
+                            "name": adapter,
+                            "vendor": "nvidia",
+                            "dedicated": True,
+                            "util_pct": 0.0,
+                            "vram_used_gb": 0.0,
+                            "vram_free_gb": 0.0,
+                            "vram_total_gb": 0.0,
+                            "label": f"{adapter} (NVML unavailable)",
+                        }
+                    )
+                    has_nvidia = True
+            elif "intel" in low or "arc" in low:
+                gpus.append(
+                    {
+                        "index": len(gpus),
+                        "name": adapter,
+                        "vendor": "intel",
+                        "dedicated": "arc a" in low or "arc b" in low,
+                        "util_pct": 0.0,
+                        "vram_used_gb": 0.0,
+                        "vram_free_gb": 0.0,
+                        "vram_total_gb": 0.0,
+                        "label": "Intel iGPU/Arc (Shared)" if "arc" in low else "Intel Graphics (Shared)",
+                    }
+                )
+            elif "amd" in low or "radeon" in low:
+                gpus.append(
+                    {
+                        "index": len(gpus),
+                        "name": adapter,
+                        "vendor": "amd",
+                        "dedicated": False,
+                        "util_pct": 0.0,
+                        "vram_used_gb": 0.0,
+                        "vram_free_gb": 0.0,
+                        "vram_total_gb": 0.0,
+                        "label": f"{adapter[:32]}",
+                    }
+                )
+
+        if not gpus:
+            combined_str = "CPU-Only (No GPU detected)"
+            gpu_name = "0 GPUs"
+        else:
+            combined_str = " | ".join(g["label"] for g in gpus)
+            gpu_name = "1 GPU" if len(gpus) == 1 else f"{len(gpus)} GPUs"
+
+        safe_vram_gb = round(max(0.0, free_vram_gb - VRAM_HEADROOM_GB), 2)
+        dedicated_count = sum(1 for g in gpus if g["dedicated"])
+        return {
+            "gpu_count": len(gpus),
+            "dedicated_gpu_count": dedicated_count,
+            "gpu_name": gpu_name,
+            "gpus": gpus,
+            "total_vram_gb": round(total_vram_gb, 2),
+            "free_vram_gb": round(free_vram_gb, 2),
+            "safe_vram_gb": safe_vram_gb,
+            "gpu_util_str": combined_str,
+            "vram_str": f"{free_vram_gb:.1f}/{total_vram_gb:.1f} GB free" if total_vram_gb > 0 else "Shared / CPU",
+        }
+
+    @staticmethod
+    def get_network_speeds() -> Dict[str, Any]:
+        now = time.monotonic()
+        cur_bytes: Optional[Tuple[int, int]] = None
+        if psutil is not None:
+            try:
+                io = psutil.net_io_counters()
+                cur_bytes = (io.bytes_recv, io.bytes_sent)
+            except Exception:
+                cur_bytes = None
+        else:
+            cur_bytes = _read_proc_net_bytes()
+
+        if cur_bytes is None or _TelemetryState.last_net_bytes is None:
+            _TelemetryState.last_net_bytes = cur_bytes
+            _TelemetryState.last_net_time = now
+            return {"download_bps": 0.0, "upload_bps": 0.0, "download_str": "0.0 KB/s", "upload_str": "0.0 KB/s"}
+
+        dt = max(now - _TelemetryState.last_net_time, 0.001)
+        dl_bps = max(0.0, (cur_bytes[0] - _TelemetryState.last_net_bytes[0]) / dt)
+        ul_bps = max(0.0, (cur_bytes[1] - _TelemetryState.last_net_bytes[1]) / dt)
+        _TelemetryState.last_net_bytes = cur_bytes
+        _TelemetryState.last_net_time = now
+        return {
+            "download_bps": round(dl_bps, 1),
+            "upload_bps": round(ul_bps, 1),
+            "download_str": _format_speed(dl_bps),
+            "upload_str": _format_speed(ul_bps),
+        }
+
+    @staticmethod
+    def get_vault_storage_gb(
+        vault_path: Union[str, Path] = MODELS_DIR,
+    ) -> Tuple[float, float, str, str]:
+        try:
+            candidate = Path(vault_path).resolve()
+            while not candidate.exists() and candidate.parent != candidate:
+                candidate = candidate.parent
+            target = candidate if candidate.exists() else Path.home()
+            usage = shutil.disk_usage(target)
+            total_gb = round(usage.total / BYTES_PER_GB, 1)
+            free_gb = round(usage.free / BYTES_PER_GB, 1)
+            return total_gb, free_gb, f"{total_gb} GB", f"{free_gb} GB"
+        except OSError:
+            return 0.0, 0.0, "0.0 GB", "0.0 GB"
+
+    @staticmethod
+    def get_app_rss_mb() -> float:
+        """Returns this Elzaine AI process's own resident RAM in MB."""
+        if psutil is not None:
+            try:
+                return round(psutil.Process(os.getpid()).memory_info().rss / BYTES_PER_MB, 1)
+            except Exception:
+                pass
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        return round(int(line.split()[1]) / 1024.0, 1)
+        except (OSError, ValueError):
+            pass
+        return 0.0
+
+    @staticmethod
+    def get_top_ram_processes(limit: int = 5) -> List[Dict[str, Any]]:
+        """Lists top RAM-hungry running processes for Pre-Flight RAM Optimizer."""
+        my_pid = os.getpid()
+        procs: List[Dict[str, Any]] = []
+
+        if psutil is not None:
+            for p in psutil.process_iter(["pid", "name", "memory_info"]):
+                try:
+                    info = p.info
+                    pid = int(info.get("pid") or 0)
+                    mem_info = info.get("memory_info")
+                    if not mem_info or pid == my_pid:
+                        continue
+                    rss_mb = round(mem_info.rss / BYTES_PER_MB, 1)
+                    if rss_mb >= 20.0:
+                        procs.append({"pid": pid, "name": str(info.get("name") or f"pid-{pid}"), "ram_mb": rss_mb})
+                except Exception:
+                    continue
+        else:
+            # Pure-Python Linux /proc fallback
+            proc_dir = Path("/proc")
+            if proc_dir.is_dir():
+                for entry in proc_dir.iterdir():
+                    if not entry.name.isdigit():
+                        continue
+                    pid = int(entry.name)
+                    if pid == my_pid:
+                        continue
+                    try:
+                        status_txt = (entry / "status").read_text(encoding="utf-8")
+                        name = entry.name
+                        rss_kb = 0
+                        for line in status_txt.splitlines():
+                            if line.startswith("Name:"):
+                                name = line.split(":", 1)[1].strip()
+                            elif line.startswith("VmRSS:"):
+                                rss_kb = int(line.split()[1])
+                        rss_mb = round(rss_kb / 1024.0, 1)
+                        if rss_mb >= 10.0:
+                            procs.append({"pid": pid, "name": name, "ram_mb": rss_mb})
+                    except (OSError, ValueError):
+                        continue
+
+        procs.sort(key=lambda x: x["ram_mb"], reverse=True)
+        return procs[: max(1, limit)]
+
+    # ------------------------------------------------------------------
+    # Exact Memory Budget & KV-Cache Math
+    # ------------------------------------------------------------------
+    @staticmethod
+    def calculate_kv_cache_bytes(
+        num_layers: int,
+        num_kv_heads: int,
+        head_dim: int,
+        ctx_size: int,
+        kv_cache_type: str = "q8_0",
+    ) -> int:
+        """KV_Cache_Bytes = num_layers * 2 * num_kv_heads * head_dim * bytes_per_elem * ctx_size."""
+        bpe = KV_BYTES_PER_ELEM.get(kv_cache_type.lower(), KV_BYTES_PER_ELEM["q8_0"])
+        return int(math.ceil(num_layers * 2 * num_kv_heads * head_dim * bpe * ctx_size))
+
+    @classmethod
+    def calculate_kv_cache_gb(
+        cls,
+        spec: ModelArchSpec,
+        ctx_size: int = 4096,
+        kv_cache_type: str = "q8_0",
+    ) -> float:
+        raw = cls.calculate_kv_cache_bytes(
+            spec.num_layers, spec.num_kv_heads, spec.head_dim, ctx_size, kv_cache_type
+        )
+        return round(raw / BYTES_PER_GB, 3)
+
+    @classmethod
+    def get_memory_budget(cls) -> Dict[str, Any]:
+        """Calculates live Safe_VRAM, Safe_RAM, Compute_Buffer, and 16GB safety lock."""
+        mem = cls.get_memory_metrics()
+        gpu = cls.get_gpu_metrics()
+        safe_vram = gpu["safe_vram_gb"]
+        safe_ram = mem["safe_ram"]
+        total_safe = round(safe_vram + safe_ram, 2)
+        return {
+            "total_ram_gb": mem["total_ram"],
+            "available_ram_gb": mem["free_ram"],
+            "safe_ram_gb": safe_ram,
+            "total_vram_gb": gpu["total_vram_gb"],
+            "free_vram_gb": gpu["free_vram_gb"],
+            "safe_vram_gb": safe_vram,
+            "compute_buffer_gb": COMPUTE_BUFFER_GB,
+            "total_safe_budget_gb": total_safe,
+            "fp16_safety_lock_active": mem["total_ram"] <= 16.5,
+            "allow_mlock": mem["total_ram"] > 20.0,
+        }
+
+    @classmethod
+    def is_fp16_conversion_locked(cls, param_b: float) -> Tuple[bool, str]:
+        """16 GB RAM Safety Lock: disables local FP16-to-GGUF conversion >14B on <=16 GB RAM."""
+        total_ram, _ = cls.get_system_ram_gb()
+        if total_ram > 0 and total_ram <= 16.5 and param_b > 14.0:
+            return (
+                True,
+                f"16 GB RAM Safety Lock: Local FP16 conversion for {param_b:.0f}B models "
+                f"is disabled on {total_ram:.1f} GB RAM machines to prevent SSD thrashing "
+                "and OOM crashes. Use Tier 1 pre-quantized GGUF routing instead.",
+            )
+        return False, ""
+
+    @classmethod
+    def default_ctx_size(cls, total_vram_gb: Optional[float] = None) -> int:
+        if total_vram_gb is None:
+            total_vram_gb = cls.get_gpu_metrics()["total_vram_gb"]
+        if total_vram_gb >= 15.0:
+            return 8192
+        return 4096
+
+    @classmethod
+    def select_optimal_quant(
+        cls,
+        param_b: float,
+        available_budget_gb: Optional[float] = None,
+        candidate_quants: Optional[List[Dict[str, Any]]] = None,
+        prefer_imatrix: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Tier 1 smart quantization selector:
+        - Fits in 4-bit (~0.55 GB/B) -> Q4_K_M or IQ4_XS
+        - Tight fit (~0.35-0.45 GB/B) -> IQ3_M or IQ3_XS (prioritize imatrix below 4-bit)
+        - Extreme squeeze (30B-50B, ~0.25-0.32 GB/B) -> IQ2_M or IQ2_XXS
+        """
+        if available_budget_gb is None:
+            b = cls.get_memory_budget()
+            available_budget_gb = max(0.5, b["total_safe_budget_gb"] - COMPUTE_BUFFER_GB - 0.5)
+
+        gb_per_b = available_budget_gb / max(param_b, 0.1)
+
+        if candidate_quants:
+            # Filter exact HF GGUF candidates that fit budget first
+            def _rank(item: Dict[str, Any]) -> Tuple[int, int, float]:
+                q = str(item.get("quant", "")).upper()
+                name = str(item.get("filename", "")).lower()
+                is_imatrix = 1 if ("iq" in q.lower() or "imatrix" in name or "dynamic" in name or "-ud-" in name) else 0
+                try:
+                    pri = QUANT_PRIORITY.index(q)
+                except ValueError:
+                    pri = 99
+                # Prefer imatrix below 4-bit
+                imatrix_boost = 1 if (prefer_imatrix and ("3" in q or "2" in q) and is_imatrix) else 0
+                return (-imatrix_boost, pri, -float(item.get("size_gb", 0.0)))
+
+            fitting = [c for c in candidate_quants if float(c.get("size_gb", 999)) <= available_budget_gb]
+            if fitting:
+                fitting.sort(key=_rank)
+                best = dict(fitting[0])
+                best["fits_budget"] = True
+                best["gb_per_b_budget"] = round(gb_per_b, 3)
+                best["reason"] = (
+                    f"Fits live safe budget ({best['size_gb']:.2f} GB ≤ {available_budget_gb:.2f} GB)"
+                )
+                return best
+
+            # Nothing fits strictly: return smallest available quant with warning
+            smallest = min(candidate_quants, key=lambda x: float(x.get("size_gb", 999)))
+            out = dict(smallest)
+            out["fits_budget"] = False
+            out["gb_per_b_budget"] = round(gb_per_b, 3)
+            out["reason"] = (
+                f"Smallest available quant ({out['size_gb']:.2f} GB) exceeds safe budget "
+                f"({available_budget_gb:.2f} GB). Close background apps or reduce context."
+            )
+            return out
+
+        if gb_per_b >= 0.56:
+            quant, note = "Q4_K_M", "4-bit optimal fidelity (~0.55-0.58 GB/B)"
+        elif gb_per_b >= 0.50:
+            quant, note = "IQ4_XS", "4-bit imatrix compact (~0.53 GB/B)"
+        elif gb_per_b >= 0.40:
+            quant, note = "IQ3_M", "Tight fit — 3-bit imatrix dynamic quant recommended (~0.42 GB/B)"
+        elif gb_per_b >= 0.34:
+            quant, note = "IQ3_XS", "Very tight fit — 3-bit XS imatrix recommended (~0.38 GB/B)"
+        elif param_b >= 25.0 and gb_per_b >= 0.29:
+            quant, note = "IQ2_M", "Extreme squeeze (30B-50B) — 2-bit imatrix (~0.32 GB/B)"
+        else:
+            quant, note = "IQ2_XXS", "Extreme squeeze — lowest footprint 2-bit imatrix (~0.25 GB/B)"
+
+        est_gb = round(param_b * QUANT_GB_PER_B[quant], 2)
+        return {
+            "quant": quant,
+            "estimated_size_gb": est_gb,
+            "gb_per_b_budget": round(gb_per_b, 3),
+            "fits_budget": est_gb <= available_budget_gb,
+            "reason": note,
+        }
+
+    # ------------------------------------------------------------------
+    # Pre-Flight RAM Guard & Dense / MoE Offloading Flags
+    # ------------------------------------------------------------------
+    @classmethod
+    def compute_offload_flags(
+        cls,
+        spec: ModelArchSpec,
+        ctx_size: int = 4096,
+        kv_cache_type: str = "q8_0",
+        dual_gpu_split: bool = False,
+        tensor_split: str = "",
+        override_safe_vram_gb: Optional[float] = None,
+        override_total_ram_gb: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Generates exact optimal llama-server CLI flags for Dense and MoE models."""
+        budget = cls.get_memory_budget()
+        safe_vram = budget["safe_vram_gb"] if override_safe_vram_gb is None else max(0.0, override_safe_vram_gb)
+        total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, override_total_ram_gb)
+
+        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+
+        # Auto step-down KV cache q8_0 -> q4_0 on tight VRAM
+        if safe_vram > 0 and kv_type == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.0:
+            kv_type = "q4_0"
+            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+
+        flags: List[str] = [
+            "--flash-attn", "on",
+            "--cache-type-k", kv_type,
+            "--cache-type-v", kv_type,
+            "--ctx-size", str(int(ctx_size)),
+            "--mmap",
+        ]
+        # NEVER pass --mlock on 16 GB RAM machines
+        allow_mlock = total_ram > 20.0
+        if not allow_mlock and "--mlock" in flags:
+            flags.remove("--mlock")
+
+        per_layer_gb = spec.weight_gb / max(spec.num_layers, 1)
+        available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB)
+
+        if spec.is_moe:
+            # MoE offloading: keep attention, shared layers & KV cache on GPU; offload routed experts to RAM
+            attn_est_gb = spec.weight_gb * 0.18
+            expert_pool_gb = max(0.01, spec.weight_gb - attn_est_gb)
+            expert_per_layer_gb = expert_pool_gb / max(spec.num_layers, 1)
+            vram_for_experts = max(0.0, available_for_weights_vram - attn_est_gb)
+            gpu_expert_layers = min(spec.num_layers, max(0, int(math.floor(vram_for_experts / max(expert_per_layer_gb, 0.001)))))
+            n_cpu_moe = max(0, spec.num_layers - gpu_expert_layers)
+            if safe_vram <= 0.1:
+                flags.extend(["-ngl", "0"])
+                offload_mode = "cpu_only_moe"
+            else:
+                flags.extend(["-ngl", "99"])
+                if n_cpu_moe > 0:
+                    flags.extend(["--n-cpu-moe", str(n_cpu_moe)])
+                offload_mode = "moe_hybrid"
+            n_gpu_layers = 99 if safe_vram > 0.1 else 0
+            alt_tensor_override = '-ot ".ffn_.*_exps.=CPU"' if n_cpu_moe == spec.num_layers and safe_vram > 0.1 else ""
+        else:
+            # Dense offloading: floor((Safe_VRAM - KV_Cache_GB - Compute_Buffer) / (Weight_GB / total_layers))
+            if safe_vram <= 0.1 or available_for_weights_vram <= 0:
+                n_gpu_layers = 0
+                offload_mode = "cpu_only"
+            else:
+                raw_layers = int(math.floor(available_for_weights_vram / max(per_layer_gb, 0.001)))
+                n_gpu_layers = max(0, min(spec.num_layers, raw_layers))
+                offload_mode = "full_gpu" if n_gpu_layers >= spec.num_layers else "dense_hybrid"
+            flags.extend(["-ngl", str(n_gpu_layers)])
+            n_cpu_moe = 0
+            alt_tensor_override = ""
+
+        if dual_gpu_split and tensor_split.strip():
+            flags.extend(["--split-mode", "layer", "--tensor-split", tensor_split.strip()])
+
+        return {
+            "flags": flags,
+            "cli_preview": " ".join(flags),
+            "offload_mode": offload_mode,
+            "n_gpu_layers": n_gpu_layers,
+            "n_cpu_moe": n_cpu_moe,
+            "alt_override_flag": alt_tensor_override,
+            "kv_cache_type": kv_type,
+            "kv_cache_gb": kv_gb,
+            "ctx_size": int(ctx_size),
+            "mmap": True,
+            "mlock": False,
+        }
+
+    @classmethod
+    def preflight_check(
+        cls,
+        spec: ModelArchSpec,
+        ctx_size: int = 4096,
+        kv_cache_type: str = "q8_0",
+        is_pro: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Pre-Flight RAM Guard:
+        Checks Weight_GB + KV_GB + Compute_Buffer <= Safe_VRAM + Safe_RAM.
+        Lists top 5 RAM-hungry background processes and generates 1-click Auto-Compress plan.
+        """
+        budget = cls.get_memory_budget()
+        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
+        if not is_pro and kv_type == "q4_0":
+            kv_type = "q8_0"
+
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        required_gb = round(spec.weight_gb + kv_gb + COMPUTE_BUFFER_GB, 2)
+        total_safe = budget["total_safe_budget_gb"]
+        fits = required_gb <= total_safe
+        deficit_gb = round(max(0.0, required_gb - total_safe), 2)
+
+        offload = cls.compute_offload_flags(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        fp16_locked, lock_msg = cls.is_fp16_conversion_locked(spec.param_b)
+
+        # Build 1-click "Auto-Compress Context & KV Cache" recommendation
+        auto_ctx = min(ctx_size, 2048 if deficit_gb > 0.4 else 4096)
+        auto_kv = "q4_0" if deficit_gb > 0.0 else kv_type
+        auto_kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=auto_ctx, kv_cache_type=auto_kv)
+        saved_gb = round(max(0.0, kv_gb - auto_kv_gb), 2)
+        auto_req_gb = round(spec.weight_gb + auto_kv_gb + COMPUTE_BUFFER_GB, 2)
+
+        top_procs = cls.get_top_ram_processes(limit=5) if (not fits or spec.param_b >= 20.0) else []
+        reclaimable_mb = round(sum(p["ram_mb"] for p in top_procs), 1)
+
+        if fits:
+            status = "Compatible" if (total_safe - required_gb) >= 2.0 else "Tight Fit"
+            message = (
+                f"{status}: {required_gb:.1f} GB needed vs {total_safe:.1f} GB safe "
+                f"(VRAM {budget['safe_vram_gb']:.1f} + RAM {budget['safe_ram_gb']:.1f} GB)."
+            )
+        else:
+            status = "Low Memory"
+            message = (
+                f"Needs {required_gb:.1f} GB ({spec.weight_gb:.1f}G weights + {kv_gb:.2f}G KV + "
+                f"{COMPUTE_BUFFER_GB:.1f}G compute), but only {total_safe:.1f} GB safe is free "
+                f"(short by {deficit_gb:.1f} GB). Close heavy apps or auto-compress KV/context."
+            )
+
+        return {
+            "fits": fits,
+            "status": status,
+            "message": message,
+            "required_gb": required_gb,
+            "weight_gb": round(spec.weight_gb, 2),
+            "kv_cache_gb": kv_gb,
+            "compute_buffer_gb": COMPUTE_BUFFER_GB,
+            "deficit_gb": deficit_gb,
+            "budget": budget,
+            "offload": offload,
+            "top_processes": top_procs,
+            "reclaimable_mb": reclaimable_mb,
+            "fp16_conversion_locked": fp16_locked,
+            "fp16_lock_message": lock_msg,
+            "auto_compress_plan": {
+                "ctx_size": auto_ctx,
+                "kv_cache_type": auto_kv,
+                "kv_cache_gb": auto_kv_gb,
+                "saved_gb": saved_gb,
+                "new_required_gb": auto_req_gb,
+                "fits_after_compress": auto_req_gb <= total_safe,
+            },
+            "suggested_quant": cls.select_optimal_quant(
+                spec.param_b, available_budget_gb=max(0.5, total_safe - COMPUTE_BUFFER_GB - auto_kv_gb)
+            ),
+        }
+
+    @classmethod
+    def assess_device_capability(
+        cls,
+        spec: ModelArchSpec,
+        ctx_size: int = 4096,
+        kv_cache_type: str = "q8_0",
+        disk_needed_gb: Optional[float] = None,
+        is_pro: bool = False,
+        override_total_ram_gb: Optional[float] = None,
+        override_available_ram_gb: Optional[float] = None,
+        override_total_vram_gb: Optional[float] = None,
+        override_free_vram_gb: Optional[float] = None,
+        override_disk_free_gb: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Hard Device Capability Alert Guard:
+        Determines whether a device can physically handle a model (even after
+        closing apps and applying maximum IQ2_XXS + q4_0 KV + 2K ctx compression)
+        and checks free disk space with OS headroom.
+        """
+        budget = cls.get_memory_budget()
+        _, live_disk_free, _, _ = cls.get_vault_storage_gb()
+
+        total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, float(override_total_ram_gb))
+        avail_ram = budget["available_ram_gb"] if override_available_ram_gb is None else max(0.0, float(override_available_ram_gb))
+        total_vram = budget["total_vram_gb"] if override_total_vram_gb is None else max(0.0, float(override_total_vram_gb))
+        free_vram = budget["free_vram_gb"] if override_free_vram_gb is None else max(0.0, float(override_free_vram_gb))
+        disk_free = live_disk_free if override_disk_free_gb is None else max(0.0, float(override_disk_free_gb))
+
+        safe_ram = round(max(0.0, avail_ram - RAM_HEADROOM_GB), 2)
+        safe_vram = round(max(0.0, free_vram - VRAM_HEADROOM_GB), 2)
+        live_safe_total = round(safe_ram + safe_vram, 2)
+
+        # Absolute ceiling if the user closed every non-OS process
+        max_ram_usable = round(max(0.0, total_ram - RAM_HEADROOM_GB), 2)
+        max_vram_usable = round(max(0.0, total_vram - VRAM_HEADROOM_GB), 2)
+        total_hardware_ceiling_gb = round(max_ram_usable + max_vram_usable, 2)
+
+        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        live_required_gb = round(spec.weight_gb + kv_gb + COMPUTE_BUFFER_GB, 2)
+
+        min_kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=2048, kv_cache_type="q4_0")
+        min_this_file_gb = round(spec.weight_gb + min_kv_gb + COMPUTE_BUFFER_GB, 2)
+        iq2_floor_weight_gb = round(spec.param_b * QUANT_GB_PER_B["IQ2_XXS"], 2)
+        min_iq2_gb = round(iq2_floor_weight_gb + min_kv_gb + COMPUTE_BUFFER_GB, 2)
+
+        disk_headroom_gb = 2.0
+        dl_gb = round(float(disk_needed_gb if disk_needed_gb is not None else spec.weight_gb), 2)
+        disk_required_gb = round(dl_gb + disk_headroom_gb, 2)
+
+        reasons: List[str] = []
+        alerts: List[str] = []
+
+        if total_hardware_ceiling_gb > 0 and min_iq2_gb > total_hardware_ceiling_gb:
+            short = round(min_iq2_gb - total_hardware_ceiling_gb, 1)
+            reasons.append("exceeds_total_hardware")
+            alerts.append(
+                f"Device cannot physically run this {spec.param_b:.0f}B model: even extreme IQ2_XXS "
+                f"compression with 2K ctx / q4_0 KV needs ~{min_iq2_gb:.1f} GB, exceeding your total "
+                f"usable hardware ceiling of {total_hardware_ceiling_gb:.1f} GB by {short:.1f} GB."
+            )
+        elif total_hardware_ceiling_gb > 0 and min_this_file_gb > total_hardware_ceiling_gb:
+            short = round(min_this_file_gb - total_hardware_ceiling_gb, 1)
+            reasons.append("quant_exceeds_total_hardware")
+            alerts.append(
+                f"This quantization ({spec.weight_gb:.1f} GB) exceeds your device's total usable "
+                f"memory ceiling ({total_hardware_ceiling_gb:.1f} GB) by {short:.1f} GB. "
+                f"A smaller quant (e.g. IQ2_XXS ≈ {iq2_floor_weight_gb:.1f} GB) may still fit."
+            )
+
+        if disk_free > 0 and disk_required_gb > disk_free:
+            short_disk = round(disk_required_gb - disk_free, 1)
+            reasons.append("insufficient_disk")
+            alerts.append(
+                f"Not enough disk space: needs {dl_gb:.1f} GB + {disk_headroom_gb:.0f} GB safety margin "
+                f"({disk_required_gb:.1f} GB total), but only {disk_free:.1f} GB is free "
+                f"(short by {short_disk:.1f} GB)."
+            )
+
+        if live_required_gb > live_safe_total:
+            short_live = round(live_required_gb - live_safe_total, 1)
+            reasons.append("exceeds_live_budget")
+            alerts.append(
+                f"Exceeds current free safe memory ({live_required_gb:.1f} GB needed vs "
+                f"{live_safe_total:.1f} GB free now, short by {short_live:.1f} GB)."
+            )
+
+        if "exceeds_total_hardware" in reasons or "insufficient_disk" in reasons:
+            level = "unsupported"
+            can_handle = False
+            label = "Too Large for Device"
+            headline = "Device Cannot Handle This Model"
+        elif "quant_exceeds_total_hardware" in reasons or "exceeds_live_budget" in reasons:
+            level = "needs_compression"
+            can_handle = True
+            label = "Needs Compression"
+            headline = "Memory Warning — Compression or App Cleanup Required"
+        elif (live_safe_total - live_required_gb) < 2.0:
+            level = "tight"
+            can_handle = True
+            label = "Tight Fit"
+            headline = "Runs With Tight Memory Margin"
+        else:
+            level = "compatible"
+            can_handle = True
+            label = "Compatible"
+            headline = "Device Ready"
+
+        max_safe_param_b = round(max(1.0, (total_hardware_ceiling_gb - COMPUTE_BUFFER_GB - 0.3) / 0.58), 1)
+        return {
+            "can_handle": can_handle,
+            "alert_level": level,
+            "status_label": label,
+            "headline": headline,
+            "reasons": reasons,
+            "alerts": alerts,
+            "summary": alerts[0] if alerts else (
+                f"Fits safely: {live_required_gb:.1f} GB needed vs {live_safe_total:.1f} GB live safe "
+                f"(hardware ceiling {total_hardware_ceiling_gb:.1f} GB)."
+            ),
+            "live_required_gb": live_required_gb,
+            "live_safe_total_gb": live_safe_total,
+            "min_this_file_gb": min_this_file_gb,
+            "min_iq2_gb": min_iq2_gb,
+            "iq2_floor_weight_gb": iq2_floor_weight_gb,
+            "total_hardware_ceiling_gb": total_hardware_ceiling_gb,
+            "disk_needed_gb": dl_gb,
+            "disk_required_gb": disk_required_gb,
+            "disk_free_gb": round(disk_free, 1),
+            "max_comfortable_param_b": max_safe_param_b,
+            "recommended_tier": cls.get_recommended_quantization(total_hardware_ceiling_gb),
+            "fp16_conversion_locked": total_ram > 0 and total_ram <= 16.5 and spec.param_b > 14.0,
+        }
+
+    # ------------------------------------------------------------------
+    # Legacy-Compatible Telemetry & Simple Evaluation Wrappers
+    # ------------------------------------------------------------------
+    @classmethod
+    def get_system_stats(cls) -> Dict[str, Any]:
+        mem = cls.get_memory_metrics()
+        cpu = cls.get_cpu_metrics()
+        gpu = cls.get_gpu_metrics()
+        net = cls.get_network_speeds()
+        disk_total, disk_free, disk_total_str, disk_free_str = cls.get_vault_storage_gb()
+        safe_budget = round(gpu["safe_vram_gb"] + mem["safe_ram"], 2)
+
+        return {
+            "ts": int(time.time() * 1000),
+            "app_rss_mb": cls.get_app_rss_mb(),
+            "total_ram": mem["total_ram"],
+            "total_ram_str": mem["total_ram_str"],
+            "free_ram": mem["free_ram"],
+            "free_ram_str": mem["free_ram_str"],
+            "used_ram": mem["used_ram"],
+            "used_ram_str": mem["used_ram_str"],
+            "safe_ram": mem["safe_ram"],
+            "safe_ram_str": mem["safe_ram_str"],
+            "ram_percent": mem["ram_percent"],
+            "ram_percent_str": mem["ram_percent_str"],
+            "cpu_percent": cpu["cpu_percent"],
+            "cpu_percent_str": cpu["cpu_percent_str"],
+            "cpu_freq_str": cpu["cpu_freq_str"],
+            "cpu_cores": cpu["cpu_cores"],
+            "cpu_cores_str": cpu["cpu_cores_str"],
+            "gpu_count": gpu["gpu_count"],
+            "dedicated_gpu_count": gpu["dedicated_gpu_count"],
+            "gpu_name": gpu["gpu_name"],
+            "gpus": gpu["gpus"],
+            "total_vram_gb": gpu["total_vram_gb"],
+            "free_vram_gb": gpu["free_vram_gb"],
+            "safe_vram_gb": gpu["safe_vram_gb"],
+            "gpu_util_str": gpu["gpu_util_str"],
+            "vram_str": gpu["vram_str"],
+            "safe_budget_gb": safe_budget,
+            "fp16_safety_lock": mem["total_ram"] <= 16.5,
+            "download_bps": net["download_bps"],
+            "upload_bps": net["upload_bps"],
+            "download_str": net["download_str"],
+            "upload_str": net["upload_str"],
+            "disk_total_gb": disk_total,
+            "disk_free_gb": disk_free,
+            "disk_total_str": disk_total_str,
+            "disk_free_str": disk_free_str,
+            "platform": f"{platform.system()} {platform.release()}",
+            "recommended_tier": cls.get_recommended_quantization(safe_budget),
+        }
+
+    @staticmethod
+    def get_recommended_quantization(safe_budget_gb: float) -> str:
+        b = float(safe_budget_gb)
+        if b >= 18.0:
+            return "Up to 32B Dense / 50B MoE (IQ3_M / IQ4_XS)"
+        if b >= 12.0:
+            return "Up to 24B Dense / 30B MoE (IQ3_XS / IQ2_M)"
+        if b >= 6.5:
+            return "Up to 9B (Q4_K_M) / 14B (IQ3_M)"
+        if b >= 3.5:
+            return "Up to 4B (Q4_K_M) / 7B (IQ3_XS)"
+        return "Ultra-Light 1.5B - 3B (Q4_K_M)"
+
+    @classmethod
+    def evaluate_model(
+        cls,
+        file_size_gb: float,
+        n_ctx: int = 4096,
+        param_b: float = 0.0,
+        kv_cache_type: str = "q8_0",
+        is_moe: bool = False,
+    ) -> Tuple[str, str, bool]:
+        est_b = param_b if param_b > 0 else max(1.0, file_size_gb / 0.58)
+        spec = infer_arch_spec(param_b=est_b, weight_gb=file_size_gb, is_moe=is_moe)
+        pf = cls.preflight_check(spec, ctx_size=n_ctx, kv_cache_type=kv_cache_type, is_pro=True)
+        return (pf["status"], pf["message"], pf["fits"])

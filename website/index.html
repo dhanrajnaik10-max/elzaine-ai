@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Elzaine AI — Run 20B–50B Private AI Models Locally on Your Laptop</title>
+  <meta name="description" content="100% offline local LLM desktop app with smart quantization, KV-cache compression, Dense/MoE offloading, and live 1 Hz dual-GPU telemetry." />
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="aurora"><div class="blob b1"></div><div class="blob b2"></div></div>
+
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#">
+        <picture>
+          <source srcset="assets/logo.webp" type="image/webp" />
+          <img src="assets/logo.png" alt="Elzaine AI logo" />
+        </picture>
+        <span>Elzaine AI</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#how">How It Works</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="btn btn-primary btn-sm" href="https://github.com/dhanrajnaik10-max/elzaine-ai/releases/download/v0.0.4/ElzaineAI-Setup-v0.0.4.exe">Download v0.0.4</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="pill-row">
+        <span class="pill">100% Offline</span>
+        <span class="pill">Auto-Compression (IQ2–Q4)</span>
+        <span class="pill">Dual-GPU 1 Hz Telemetry</span>
+        <span class="pill">Zero Subscriptions</span>
+      </div>
+      <h1>Run 20B–50B Private AI Models<br />Locally on Your Laptop</h1>
+      <p class="hero-sub">
+        Elzaine AI v0.0.4 turns standard 8 GB VRAM / 16 GB RAM laptops into private AI workstations
+        using live memory budgeting, quantized KV caches, and smart Dense/MoE offloading — with zero cloud fees or telemetry leaving your device.
+      </p>
+      <div class="hero-ctas">
+        <a class="btn btn-primary btn-lg" href="https://github.com/dhanrajnaik10-max/elzaine-ai/releases/download/v0.0.4/ElzaineAI-Setup-v0.0.4.exe">
+          Download Free (.exe)
+        </a>
+        <a class="btn btn-outline btn-lg" href="#pricing">Buy Pro License — $15 / ₹799</a>
+      </div>
+      <div class="hero-note">
+        Windows 10/11 (x64) • Lightweight installer hosted free on GitHub Releases • Models download on demand
+      </div>
+      <div class="hero-android">
+        <span>Android APK (ARM64 / OpenCL) — Coming Soon</span>
+        <a href="#waitlist" class="link">Join Waitlist →</a>
+      </div>
+    </section>
+
+    <!-- How It Works -->
+    <section id="how" class="section">
+      <h2>How It Works</h2>
+      <p class="section-sub">From download to private 20B–50B inference in three clean steps.</p>
+      <div class="grid-3">
+        <div class="card">
+          <div class="step-num">01</div>
+          <h3>Install Light</h3>
+          <p>Run <code>ElzaineAI-Setup-v0.0.4.exe</code> (per-user AppData install, zero UAC hassle, no bloated multi-GB weights bundled).</p>
+        </div>
+        <div class="card">
+          <div class="step-num">02</div>
+          <h3>Auto-Detect &amp; Compress</h3>
+          <p>Pre-Flight RAM Guard calculates exact <code>Safe_VRAM + Safe_RAM</code>, inspects Hugging Face <code>?blobs=true</code> sizes, and selects optimal <code>Q4_K_M</code>, <code>IQ3_M</code>, or <code>IQ2_XXS</code> quants with <code>q8_0/q4_0</code> KV compression.</p>
+        </div>
+        <div class="card">
+          <div class="step-num">03</div>
+          <h3>Chat 100% Offline</h3>
+          <p>Managed <code>llama-server</code> launches with Flash Attention, <code>--mmap</code>, and Dense <code>-ngl</code> or MoE <code>--n-cpu-moe</code> splitting. Zero data leaves your machine.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hardware Benchmarks -->
+    <section id="benchmarks" class="section">
+      <h2>Built for Real Consumer Hardware</h2>
+      <p class="section-sub">Estimated runtime memory budgets for a standard <b>8 GB VRAM + 16 GB RAM</b> laptop (<code>Safe_VRAM = 7.25 GB</code>, <code>Safe_RAM = 11.5–13.5 GB</code>, <code>4K ctx</code>, Flash Attention ON).</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model Tier</th>
+              <th>Example Model</th>
+              <th>Recommended Quant</th>
+              <th>Weight Size</th>
+              <th>KV Cache</th>
+              <th>Offload Strategy</th>
+              <th>Plan</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>8B Dense</td>
+              <td>Llama 3.1 8B / Qwen 2.5 Coder 7B</td>
+              <td><code>Q4_K_M</code></td>
+              <td>~4.7–4.9 GB</td>
+              <td><code>q8_0</code> (~0.3 GB)</td>
+              <td>Full GPU (<code>-ngl 32</code>)</td>
+              <td><span class="tag tag-free">Free</span></td>
+            </tr>
+            <tr>
+              <td>24B Dense</td>
+              <td>Mistral Small 24B (2501)</td>
+              <td><code>IQ3_M</code> (imatrix)</td>
+              <td>~10.7 GB</td>
+              <td><code>q4_0</code> (~0.2 GB)</td>
+              <td>Hybrid GPU+RAM (<code>-ngl 20</code>)</td>
+              <td><span class="tag tag-pro">Pro</span></td>
+            </tr>
+            <tr>
+              <td>30B+ MoE</td>
+              <td>Qwen3 30B-A3B / Mixtral 8x7B</td>
+              <td><code>IQ3_XS</code> / <code>IQ2_XXS</code></td>
+              <td>~11.4–12.1 GB</td>
+              <td><code>q4_0</code> (~0.1–0.2 GB)</td>
+              <td>MoE Split (<code>-ngl 99 --n-cpu-moe N</code>)</td>
+              <td><span class="tag tag-pro">Pro</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">Actual tokens/sec depend on memory bandwidth (DDR5 vs. DDR4), background RAM usage, and GPU architecture.</p>
+    </section>
+
+    <!-- Pricing -->
+    <section id="pricing" class="section">
+      <h2>Simple One-Time Pricing</h2>
+      <p class="section-sub">Own your tools. No monthly subscriptions, no usage limits, works 100% offline once activated.</p>
+      <div class="pricing-grid">
+        <div class="card price-card">
+          <div class="price-head">
+            <h3>Elzaine Free</h3>
+            <div class="price">$0 <span>/ forever</span></div>
+          </div>
+          <ul>
+            <li>Run local GGUF models up to <b>9B parameters</b></li>
+            <li>Live 1 Hz hardware telemetry (CPU, Dual-GPU, RAM, Net)</li>
+            <li>44-model categorized taxonomy &amp; HF Hub browser</li>
+            <li>HTTP Range resumable downloads + SHA-256 checks</li>
+            <li>Standard offline chat workspace (SQLite history)</li>
+          </ul>
+          <a class="btn btn-outline full" href="https://github.com/dhanrajnaik10-max/elzaine-ai/releases/download/v0.0.4/ElzaineAI-Setup-v0.0.4.exe">Download Free</a>
+        </div>
+
+        <div class="card price-card featured">
+          <div class="ribbon">Most Popular • Lifetime</div>
+          <div class="price-head">
+            <h3>Elzaine Pro</h3>
+            <div class="price">$15 <span>Global</span> / ₹799 <span>India</span></div>
+            <div class="price-sub">One-time payment • Offline Ed25519 / Lemon Squeezy Key</div>
+          </div>
+          <ul>
+            <li>Everything in Free, plus:</li>
+            <li><b>20B–50B Auto-Compression &amp; MoE Offloading</b> (<code>--n-cpu-moe</code>)</li>
+            <li><b>Local Quantization Lab</b> (Compress &amp; Run custom models)</li>
+            <li><b>Dual-GPU Tensor Splitting &amp; <code>q4_0</code> KV Compression</b></li>
+            <li><b>Local OpenAI-Compatible API Server</b> (VS Code / Cursor / scripts)</li>
+          </ul>
+          <div class="pay-btns">
+            <a class="btn btn-primary full" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Buy Global — $15 (Cards / PayPal)</a>
+            <a class="btn btn-outline full" href="https://pages.razorpay.com/elzaine-ai-pro" target="_blank" rel="noopener">Buy India — ₹799 (UPI / RuPay / Cards)</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Waitlist -->
+    <section id="waitlist" class="section">
+      <div class="card waitlist-card">
+        <h3>Android APK (ARM64 / OpenCL) — Coming Soon</h3>
+        <p>One Pro license will cover desktop + Android. Leave your email to get notified when the signed APK hits GitHub Releases.</p>
+        <form class="waitlist-form" onsubmit="handleWaitlist(event)">
+          <input type="email" id="wlEmail" required placeholder="you@example.com" />
+          <button type="submit" class="btn btn-primary">Join Waitlist</button>
+        </form>
+        <div id="wlStatus" class="wl-status"></div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+      <h2>FAQ &amp; Trust</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Does any data leave my laptop?</h3>
+          <p>No. Prompts, chat history (<code>data/elzaine.db</code>), and local inference stay strictly on your device. Internet access is only used when you browse/download from Hugging Face or activate a license key.</p>
+        </div>
+        <div class="card">
+          <h3>Why does Windows SmartScreen warn on first run?</h3>
+          <p>Independent releases without a paid EV code-signing certificate show "Unknown publisher" until download reputation builds. Verify the SHA-256 checksum on GitHub Releases, then click <b>More info → Run anyway</b>.</p>
+        </div>
+        <div class="card">
+          <h3>How does offline Pro activation work?</h3>
+          <p>After purchase you receive a license key. <code>ELZ1</code> keys verify locally using Ed25519 cryptography with zero internet. Lemon Squeezy keys activate once and cache locally for 100% offline use.</p>
+        </div>
+        <div class="card">
+          <h3>What is the refund policy?</h3>
+          <p>14-day hassle-free refund if Elzaine Pro does not work on your supported Windows 10/11 (x64) machine. Just reply to your purchase receipt email.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 Elzaine AI • Built for Private Local Inference • Hosted free on Cloudflare Pages + GitHub Releases</p>
+  </footer>
+
+  <script>
+    function handleWaitlist(e) {
+      e.preventDefault();
+      const email = document.getElementById("wlEmail").value.trim();
+      const status = document.getElementById("wlStatus");
+      // Replace with your free Formspree / Cloudflare Worker endpoint before launch
+      status.textContent = "Saved locally (" + email + "). Connect a Formspree or Cloudflare Worker URL in website/index.html to collect live signups.";
+      document.getElementById("wlEmail").value = "";
+    }
+  </script>
+</body>
+</html>
