@@ -323,10 +323,22 @@
 
   function renderModeTable(safeVram, safeRam, totalSafe) {
     const stor = STORAGE_PROFILES[state.storage];
-    const inMemMaxB = Math.max(1, Math.floor((totalSafe - COMPUTE_BUFFER_GB - 0.35) / 0.58));
+    const gpuUsable = Math.max(0, safeVram - COMPUTE_BUFFER_GB - 0.35);
+    const gpuMaxB = Math.floor(gpuUsable / 0.58);
+    const inMemTotalMaxB = Math.max(1, Math.floor((totalSafe - COMPUTE_BUFFER_GB - 0.35) / 0.58));
     const hybridMaxB = Math.max(3, Math.floor((totalSafe - COMPUTE_BUFFER_GB - 0.25) / 0.25));
     const ssd70Sec = ((70 * 0.58) / stor.bwGbps) * 1.15;
     const ssd141Sec = ((141 * 0.32 * 0.28) / stor.bwGbps) * 1.15;
+
+    const fastModelLabel = state.vramGb <= 0
+      ? `Up to ~${inMemTotalMaxB}B (Q4_K_M — CPU RAM only)`
+      : gpuMaxB >= 1
+        ? `Up to ~${gpuMaxB}B (Q4_K_M in VRAM)`
+        : `Up to ~${Math.max(1, Math.floor(gpuUsable / 0.42))}B (IQ3_M in VRAM)`;
+
+    const fastRamLabel = state.vramGb <= 0
+      ? `~${Math.min(totalSafe, Math.max(1.8, inMemTotalMaxB * 0.58 + 1.8)).toFixed(1)} GB RAM`
+      : `~${Math.min(state.vramGb, Math.max(1.8, Math.max(1, gpuMaxB) * 0.58 + 1.8)).toFixed(1)} GB VRAM`;
 
     const fastSpeed = state.vramGb >= 16
       ? "Fast (~25–90 tok/s)"
@@ -336,10 +348,10 @@
           ? "Good (~8–20 tok/s)"
           : "CPU-bound (~3–10 tok/s)";
 
-    const hybridSpeed = state.vramGb >= 24
-      ? "Fast–Moderate (~10–28 tok/s)"
+    const hybridSpeed = state.vramGb >= 24 && totalSafe <= 64
+      ? "Moderate–Fast (~8–24 tok/s)"
       : state.ramGb >= 64
-        ? "Moderate (~5–16 tok/s)"
+        ? "Moderate (~2–14 tok/s, DDR BW-bound)"
         : "Moderate (~2–8 tok/s)";
 
     const tbody = document.getElementById("modeScaleBody");
@@ -347,15 +359,15 @@
     tbody.innerHTML = `
       <tr>
         <td><b>In-Memory (Fast)</b></td>
-        <td>${maxDenseInMemoryLabel(totalSafe)}</td>
-        <td>~${Math.min(totalSafe, Math.max(1.8, inMemMaxB * 0.58 + 1.8)).toFixed(1)} GB</td>
+        <td>${fastModelLabel}</td>
+        <td>${fastRamLabel}</td>
         <td>${fastSpeed}</td>
         <td><span class="tag tag-free">Free ≤9B</span> <span class="tag tag-pro">Pro &gt;9B</span></td>
       </tr>
       <tr>
         <td><b>MoE / Quant Hybrid</b></td>
-        <td>${maxHybridLabel(totalSafe)}</td>
-        <td>~${Math.min(totalSafe, Math.max(2.5, hybridMaxB * 0.25 + 1.7)).toFixed(1)} GB</td>
+        <td>Up to ~${Math.min(405, inMemTotalMaxB)}B (Q4) / ~${Math.min(405, hybridMaxB)}B (IQ2–IQ3 + MoE)</td>
+        <td>~${Math.min(totalSafe, Math.max(2.5, hybridMaxB * 0.25 + 1.7)).toFixed(1)} GB combined</td>
         <td>${hybridSpeed}</td>
         <td><span class="tag tag-pro">Pro</span></td>
       </tr>
