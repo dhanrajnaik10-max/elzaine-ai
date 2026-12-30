@@ -42,3 +42,6 @@ data/feedback.json
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Local signing keys (NEVER commit!)
+keys/

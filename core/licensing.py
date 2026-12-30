@@ -36,12 +36,11 @@ except ImportError:
 
 logger = logging.getLogger("elzaine.licensing")
 
-# Replace this placeholder with your real Ed25519 public key (base64url 32 bytes)
-# generated via: python3 tools/license_keygen.py init
-# Or set ELZAINE_PUBKEY_B64 environment variable for local testing.
+# Embedded Ed25519 public key (base64url 32 bytes) — safe to ship in client.
+# Private signing key lives ONLY in gitignored keys/private_ed25519.pem.
 DEFAULT_ED25519_PUBKEY_B64 = os.environ.get(
     "ELZAINE_PUBKEY_B64",
-    "REPLACE_WITH_YOUR_32BYTE_ED25519_PUBLIC_KEY_B64URL",
+    "PLQt-fjEZJgtVDmzdEIqN6po0vilELR3H4KhZkx_38E",
 )
 
 # Lemon Squeezy public activation endpoint (free tier, no API key required for /activate)

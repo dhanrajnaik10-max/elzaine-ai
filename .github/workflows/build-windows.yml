@@ -1,0 +1,81 @@
+name: Build Windows Installer (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Download latest llama.cpp Windows x64 binaries (CPU)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "tools\llama-cpp" | Out-Null
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ElzaineAI-CI" }
+            $asset = $rel.assets | Where-Object { $_.name -match "win-cpu-x64\.zip$" -or $_.name -match "win-avx2-x64\.zip$" } | Select-Object -First 1
+            if ($asset) {
+              Write-Host "Downloading $($asset.name)..."
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "llama-cpp-win.zip"
+              Expand-Archive -Path "llama-cpp-win.zip" -DestinationPath "tools\llama-cpp" -Force
+              Remove-Item "llama-cpp-win.zip" -Force
+            } else {
+              Write-Warning "No matching llama.cpp Windows x64 zip asset found; building installer without bundled runtime."
+            }
+          } catch {
+            Write-Warning "Could not fetch llama.cpp release: $_"
+          }
+
+      - name: Install dependencies and PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build ElzaineAI-Setup.exe
+        shell: pwsh
+        run: |
+          .\build_windows.ps1 -SkipVenv
+          $exe = Get-Item "package\ElzaineAI-Setup-*.exe" | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -FilePath "package\SHA256SUMS.txt" -Encoding ascii
+          Write-Host "Built $($exe.Name) ($hash)"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElzaineAI-Windows-Installer
+          path: |
+            package/ElzaineAI-Setup-*.exe
+            package/SHA256SUMS.txt
+
+      - name: Attach to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            package/ElzaineAI-Setup-*.exe
+            package/SHA256SUMS.txt
