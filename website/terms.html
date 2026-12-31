@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terms of Use &amp; Safety Disclaimer — Elzaine AI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">
+      <img src="assets/logo.webp" alt="Elzaine AI" width="32" height="32" />
+      <span>Elzaine AI</span>
+    </a>
+    <nav class="nav-links">
+      <a href="index.html">← Back to Home</a>
+    </nav>
+  </header>
+
+  <main class="container" style="max-width:860px;padding:48px 20px 72px;">
+    <h1>Terms of Use, EULA &amp; Safety Disclaimer</h1>
+    <p class="section-sub" style="margin-bottom:28px;">Effective Date: December 31, 2026 • Applies to Elzaine AI Desktop v0.0.4+ &amp; companion tools.</p>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:18px;line-height:1.65;">
+      <section>
+        <h3>1. Software License (Free &amp; Pro)</h3>
+        <p><b>Elzaine Free ($0)</b> lets you download any model and run models natively when they fit your hardware without RAM/KV/MoE/SSD optimization. <b>Elzaine Pro ($15 Global / ₹799 India, one-time)</b> grants a personal, non-transferable lifetime license to unlock RAM/KV optimization, MoE offloading, SSD Layer Streaming, Quant Lab, Speculative Decoding, Prompt Caching, Dual-GPU splitting, and the local OpenAI API server. Redistribution or sharing of paid license keys is prohibited.</p>
+      </section>
+
+      <section>
+        <h3>2. Hardware &amp; Operational Safety</h3>
+        <p>Local AI inference causes sustained CPU, GPU, RAM, and SSD load similar to rendering, gaming, or compiling code. Built-in safety gates hard-block critically low disk (&lt;2.0 GB free), direct in-memory loads far above physical usable RAM+VRAM, impossible streaming (where ~2 layers exceed RAM), and heavy FP16 conversions on ≤16 GB RAM. You remain responsible for adequate cooling, healthy PSU/battery hardware, free disk space, and saving open work in other apps.</p>
+      </section>
+
+      <section>
+        <h3>3. "AS IS" Warranty Disclaimer &amp; Limitation of Liability</h3>
+        <p>To the maximum extent permitted by applicable law, Elzaine AI is provided <b>"AS IS"</b> without warranties of any kind. Elzaine AI and its publisher are not liable for indirect or consequential damages—including OS freezes/BSODs, unsaved data loss, SSD wear, defective PSU/battery failures, thermal shutdowns, or AI outputs. Aggregate liability is capped at the amount paid for your license ($15 / ₹799 for Pro, $0 for Free). Nothing here waives non-waivable statutory consumer rights (including India's Consumer Protection Act, 2019).</p>
+      </section>
+
+      <section>
+        <h3>4. Third-Party Models &amp; Privacy</h3>
+        <p>Models downloaded from Hugging Face and optional <code>llama.cpp</code> binaries follow their own upstream licenses. Prompts, chat history (<code>data/elzaine.db</code>), and inference remain local on your device.</p>
+      </section>
+
+      <section>
+        <h3>5. 14-Day Refund Policy</h3>
+        <p>If Elzaine Pro does not work on your supported Windows 10/11 (x64) device, reply to your Lemon Squeezy or Razorpay receipt email within 14 days for a full refund.</p>
+      </section>
+
+      <section>
+        <h3>6. Contact &amp; Governing Law</h3>
+        <p>Publisher: <code>[Replace with your name/business &amp; support email]</code> • Governing law: India (jurisdiction: <code>[Replace with your city/state]</code>). Review with a lawyer before high-volume commercial launch.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 Elzaine AI • <a href="index.html">Home</a> • <a href="terms.html">Terms &amp; Safety Disclaimer</a></p>
+  </footer>
+</body>
+</html>

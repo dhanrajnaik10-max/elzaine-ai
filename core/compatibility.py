@@ -1329,6 +1329,128 @@ class ElzaineCompatibilityEngine:
             "fp16_conversion_locked": total_ram > 0 and total_ram <= 16.5 and spec.param_b > 14.0,
         }
 
+    @classmethod
+    def assess_safety_block(
+        cls,
+        spec: ModelArchSpec,
+        ctx_size: int = 4096,
+        kv_cache_type: str = "q8_0",
+        streaming_mode: bool = False,
+        override_total_ram_gb: Optional[float] = None,
+        override_total_vram_gb: Optional[float] = None,
+        override_disk_free_gb: Optional[float] = None,
+        min_os_disk_gb: float = 2.0,
+    ) -> Dict[str, Any]:
+        """
+        Hard OS/Hardware Stability Safety Gate (applies to BOTH Free and Pro):
+        Blocks launches that cannot run safely even after closing every background app:
+          1. Critically low OS free disk (<2.0 GB) -> risks OS swap failure / file corruption.
+          2. SSD streaming where even 2 layers exceed total physical usable RAM+VRAM.
+          3. Direct in-memory load exceeding total physical usable RAM+VRAM (even at q4_0 / 2K ctx)
+             or exceeding 1.15x physical ceiling at requested ctx/KV (causes heavy swap thrashing / BSOD).
+        Safe read-only SSD Layer Streaming (<= ceiling, >=2 GB disk) and normal tight-RAM warnings remain allowed.
+        """
+        budget = cls.get_memory_budget()
+        _, live_disk_free, _, _ = cls.get_vault_storage_gb()
+        total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, float(override_total_ram_gb))
+        total_vram = budget["total_vram_gb"] if override_total_vram_gb is None else max(0.0, float(override_total_vram_gb))
+        disk_free = live_disk_free if override_disk_free_gb is None else max(0.0, float(override_disk_free_gb))
+
+        ceiling = round(max(0.0, total_ram - RAM_HEADROOM_GB) + max(0.0, total_vram - VRAM_HEADROOM_GB), 2)
+        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        required_gb = round(spec.weight_gb + kv_gb + COMPUTE_BUFFER_GB, 2)
+        min_kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=2048, kv_cache_type="q4_0")
+        min_this_file_gb = round(spec.weight_gb + min_kv_gb + COMPUTE_BUFFER_GB, 2)
+
+        single_layer_gb = round(spec.weight_gb / max(spec.num_layers, 1), 3)
+        peak_streaming_ram_gb = round((single_layer_gb * 2.0) + 0.7, 2)
+        can_stream = ceiling > 0 and peak_streaming_ram_gb <= ceiling and (disk_free <= 0 or disk_free >= min_os_disk_gb)
+
+        # 1. Critically low disk space (<2 GB free)
+        if disk_free > 0 and disk_free < min_os_disk_gb:
+            return {
+                "blocked": True,
+                "block_reason": "critical_low_disk",
+                "recommended_action": "free_disk",
+                "total_hardware_ceiling_gb": ceiling,
+                "required_gb": required_gb,
+                "peak_streaming_ram_gb": peak_streaming_ram_gb,
+                "disk_free_gb": round(disk_free, 2),
+                "message": (
+                    f"Safety block: only {disk_free:.2f} GB disk space is free (<{min_os_disk_gb:.1f} GB OS safety margin). "
+                    "Free up disk space before downloading, sharding, or loading models to avoid OS crashes or file corruption."
+                ),
+            }
+
+        # 2. Physically impossible SSD Layer Streaming (even ~2 layers exceed total RAM+VRAM)
+        if streaming_mode and ceiling > 0 and peak_streaming_ram_gb > ceiling:
+            return {
+                "blocked": True,
+                "block_reason": "single_layer_exceeds_ceiling",
+                "recommended_action": "smaller_model",
+                "total_hardware_ceiling_gb": ceiling,
+                "required_gb": required_gb,
+                "peak_streaming_ram_gb": peak_streaming_ram_gb,
+                "disk_free_gb": round(disk_free, 2),
+                "message": (
+                    f"Safety block: even 2 layers of this model (~{peak_streaming_ram_gb:.1f} GB RAM) exceed your device's "
+                    f"total usable hardware ceiling ({ceiling:.1f} GB). Choose a smaller model or heavier quantization."
+                ),
+            }
+
+        # 3. Direct in-memory load exceeds physical RAM+VRAM ceiling even at q4_0 / 2K ctx
+        if not streaming_mode and ceiling > 0 and min_this_file_gb > ceiling:
+            rec = "ssd_streaming" if can_stream else "smaller_model"
+            hint = (
+                f"Use SSD Layer Streaming (~{peak_streaming_ram_gb:.1f} GB peak RAM, read-only) or a smaller quant instead."
+                if can_stream
+                else "Choose a smaller model or heavier quantization."
+            )
+            return {
+                "blocked": True,
+                "block_reason": "exceeds_physical_ceiling",
+                "recommended_action": rec,
+                "total_hardware_ceiling_gb": ceiling,
+                "required_gb": required_gb,
+                "min_this_file_gb": min_this_file_gb,
+                "peak_streaming_ram_gb": peak_streaming_ram_gb,
+                "disk_free_gb": round(disk_free, 2),
+                "message": (
+                    f"Safety block: direct in-memory loading needs at least ~{min_this_file_gb:.1f} GB (q4_0 KV / 2K ctx), "
+                    f"far above your device's usable ceiling of {ceiling:.1f} GB. Blocked to prevent heavy swap thrashing / OS freeze. {hint}"
+                ),
+            }
+
+        # 4. Requested ctx/KV blows way past physical ceiling (>1.15x) even though smaller ctx/KV fits
+        if not streaming_mode and ceiling > 0 and required_gb > round(ceiling * 1.15, 2):
+            return {
+                "blocked": True,
+                "block_reason": "exceeds_safe_ceiling_margin",
+                "recommended_action": "lower_ctx_or_kv",
+                "total_hardware_ceiling_gb": ceiling,
+                "required_gb": required_gb,
+                "min_this_file_gb": min_this_file_gb,
+                "peak_streaming_ram_gb": peak_streaming_ram_gb,
+                "disk_free_gb": round(disk_free, 2),
+                "message": (
+                    f"Safety block: {ctx_size} ctx with {kv_type} KV needs ~{required_gb:.1f} GB (>115% of your "
+                    f"{ceiling:.1f} GB hardware ceiling). Lower context/KV cache (fits around ~{min_this_file_gb:.1f} GB) or use SSD Layer Streaming."
+                ),
+            }
+
+        return {
+            "blocked": False,
+            "block_reason": "",
+            "recommended_action": "",
+            "total_hardware_ceiling_gb": ceiling,
+            "required_gb": required_gb,
+            "min_this_file_gb": min_this_file_gb,
+            "peak_streaming_ram_gb": peak_streaming_ram_gb,
+            "disk_free_gb": round(disk_free, 2),
+            "message": "",
+        }
+
     # ------------------------------------------------------------------
     # Legacy-Compatible Telemetry & Simple Evaluation Wrappers
     # ------------------------------------------------------------------

@@ -649,6 +649,88 @@ class TestElzaineV004(unittest.TestCase):
         self.assertEqual(sf["ctx_size"], 2048)
         self.assertNotIn("--mlock", sf["flags"])
 
+    def test_hard_safety_blocks_protect_pro_and_free(self) -> None:
+        from unittest.mock import patch
+
+        # 1. Direct physical ceiling overload (70B Q4_K_M on 8+16 = 20.75 GB ceiling) -> HARD BLOCKED, offers ssd_streaming
+        q4_70b = ModelArchSpec(param_b=70.0, weight_gb=40.0, num_layers=80, num_kv_heads=8, head_dim=128)
+        s_mem = ElzaineCompatibilityEngine.assess_safety_block(
+            q4_70b, ctx_size=4096, kv_cache_type="q4_0", streaming_mode=False,
+            override_total_ram_gb=16.0, override_total_vram_gb=8.0, override_disk_free_gb=100.0,
+        )
+        self.assertTrue(s_mem["blocked"])
+        self.assertEqual(s_mem["block_reason"], "exceeds_physical_ceiling")
+        self.assertEqual(s_mem["recommended_action"], "ssd_streaming")
+
+        # 2. Same 70B Q4_K_M WITH read-only SSD Layer Streaming (~1.7 GB peak RAM) -> SAFE & ALLOWED!
+        s_stream = ElzaineCompatibilityEngine.assess_safety_block(
+            q4_70b, ctx_size=2048, kv_cache_type="q4_0", streaming_mode=True,
+            override_total_ram_gb=16.0, override_total_vram_gb=8.0, override_disk_free_gb=100.0,
+        )
+        self.assertFalse(s_stream["blocked"])
+
+        # 3. Physically impossible streaming (even 2 layers exceed tiny 4 GB laptop) -> HARD BLOCKED
+        monster = ModelArchSpec(param_b=405.0, weight_gb=240.0, num_layers=40, num_kv_heads=8, head_dim=128)
+        s_2l = ElzaineCompatibilityEngine.assess_safety_block(
+            monster, streaming_mode=True, override_total_ram_gb=8.0, override_total_vram_gb=0.0, override_disk_free_gb=500.0,
+        )
+        self.assertTrue(s_2l["blocked"])
+        self.assertEqual(s_2l["block_reason"], "single_layer_exceeds_ceiling")
+
+        # 4. Critical low disk (<2.0 GB) -> HARD BLOCKED even with force_download=True / force_load=True
+        s_disk = ElzaineCompatibilityEngine.assess_safety_block(
+            ModelArchSpec(param_b=3.0, weight_gb=2.0), override_total_ram_gb=32.0, override_total_vram_gb=8.0, override_disk_free_gb=1.2,
+        )
+        self.assertTrue(s_disk["blocked"])
+        self.assertEqual(s_disk["block_reason"], "critical_low_disk")
+
+        priv = Ed25519PrivateKey.generate()
+        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
+        pb = json.dumps({"tier": "pro", "email": "pro@test.dev", "expires_at": None}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        mgr.activate_license_key(f"ELZ1.{_b64url(pb)}.{_b64url(priv.sign(pb))}")
+        eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
+        gpath = self.tmp_path / "huge-70b.gguf"
+        _write_minimal_gguf(gpath, arch="llama", layers=80, experts=0)
+        try:
+            # Force download cannot bypass <2.0 GB OS disk safety margin
+            dl = eng.start_download(
+                "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+                size_gb=4.9,
+                repo_id="bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+                force_download=True,
+                override_hardware={"total_ram_gb": 32.0, "available_ram_gb": 20.0, "total_vram_gb": 8.0, "free_vram_gb": 7.0, "disk_free_gb": 1.1},
+            )
+            self.assertFalse(dl["success"])
+            self.assertTrue(dl.get("safety_blocked"))
+            self.assertEqual(dl.get("block_reason"), "critical_low_disk")
+
+            # Pro force_load=True cannot bypass exceeds_physical_ceiling direct RAM overload!
+            with (
+                patch("core.engine.MODELS_DIR", self.tmp_path),
+                patch("core.engine._find_binary", return_value=None),
+                patch.object(ElzaineCompatibilityEngine, "assess_safety_block", return_value=s_mem),
+            ):
+                blocked_pro = eng.load_model("huge-70b.gguf", force_load=True)
+                self.assertFalse(blocked_pro["success"])
+                self.assertTrue(blocked_pro.get("safety_blocked"))
+                self.assertFalse(blocked_pro.get("force_load_allowed", True))
+                self.assertEqual(blocked_pro["recommended_action"], "ssd_streaming")
+
+            # Pro normal load (force_load=False) auto-switches safely to read-only SSD Layer Streaming!
+            with (
+                patch("core.engine.MODELS_DIR", self.tmp_path),
+                patch("core.engine._find_binary", return_value=None),
+                patch.object(ElzaineCompatibilityEngine, "assess_safety_block", side_effect=[s_mem, s_stream]),
+            ):
+                safe_pro = eng.load_model("huge-70b.gguf", force_load=False)
+                self.assertFalse(safe_pro.get("safety_blocked", False))
+                self.assertTrue(safe_pro.get("missing_runtime"))
+                self.assertIn("--no-warmup", safe_pro["offload"]["flags"])
+                self.assertTrue(any("SSD Layer Streaming" in w for w in safe_pro.get("warnings", [])))
+        finally:
+            eng.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

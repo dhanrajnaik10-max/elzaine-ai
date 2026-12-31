@@ -307,16 +307,22 @@
     state.lastPreflightPlan = pf.auto_compress_plan || null;
     const isPro = Boolean(state.license.is_pro);
     const blockedByCapacity = Boolean(opts.blockedByCapacity);
+    const safetyBlocked = Boolean(opts.safetyBlocked);
+    const recommendedAction = String(opts.recommendedAction || "");
     const procs = (pf.top_processes || [])
       .map((p) => `<tr><td>${p.pid}</td><td>${p.name}</td><td>${p.ram_mb} MB</td></tr>`)
       .join("");
     $("preflightBody").innerHTML = `
       <div style="font-size:13px;line-height:1.5;">
         <b>${filename || "System Budget"}</b> —
-        <span class="badge ${pf.fits ? "badge-ok" : "badge-err"}">${pf.status}</span>
-        <p style="margin-top:6px;color:var(--text-muted);">${pf.message}</p>
+        <span class="badge ${pf.fits && !safetyBlocked ? "badge-ok" : "badge-err"}">${safetyBlocked ? "Safety Blocked" : pf.status}</span>
+        <p style="margin-top:6px;color:var(--text-muted);">${safetyBlocked ? (opts.safetyMessage || pf.message) : pf.message}</p>
       </div>
-      ${blockedByCapacity ? `
+      ${safetyBlocked ? `
+        <div class="msg system" style="margin-top:10px;border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.16);color:#fecaca;">
+          <b>Blocked for System Safety (Applies to Free &amp; Pro):</b> Direct override is disabled to prevent severe swap thrashing, OS crashes, or data loss.
+          ${recommendedAction === "ssd_streaming" && isPro ? " Switch to read-only SSD Layer Streaming below." : " Free disk space, lower context/KV cache, or choose a smaller model."}
+        </div>` : blockedByCapacity ? `
         <div class="msg system" style="margin-top:10px;border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.12);color:#fecaca;">
           <b>Blocked on Free Tier:</b> This model exceeds your current system capacity. Close heavy apps below or
           upgrade to Pro for compression, MoE offloading, and SSD layer streaming.
@@ -349,9 +355,10 @@
         openModal("licenseModal");
       };
     }
-    $("btnAutoCompress").style.display = isPro && !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
-    $("btnStreamFromSsd").style.display = isPro && filename && !pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd) ? "inline-block" : "none";
-    $("btnForceLoad").style.display = isPro && filename ? "inline-block" : "none";
+    $("btnAutoCompress").style.display = isPro && !safetyBlocked && !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
+    const canStreamOffer = safetyBlocked ? recommendedAction === "ssd_streaming" : (!pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd));
+    $("btnStreamFromSsd").style.display = isPro && filename && canStreamOffer ? "inline-block" : "none";
+    $("btnForceLoad").style.display = isPro && !safetyBlocked && filename ? "inline-block" : "none";
     openModal("preflightModal");
   }
 
@@ -377,10 +384,18 @@
       openModal("licenseModal");
       return;
     }
-    if (res.blocked_by_capacity || (res.preflight_blocked && res.preflight)) {
-      showToast(res.message, 4500);
+    if (res.safety_blocked || res.blocked_by_capacity || (res.preflight_blocked && res.preflight)) {
+      showToast(res.message, 5000);
+      if (res.safety_blocked) {
+        appendMessage("system", `🛡 ${res.message}`);
+      }
       if (res.preflight) {
-        renderPreflightModal(filename, res.preflight, { blockedByCapacity: Boolean(res.blocked_by_capacity) });
+        renderPreflightModal(filename, res.preflight, {
+          blockedByCapacity: Boolean(res.blocked_by_capacity),
+          safetyBlocked: Boolean(res.safety_blocked),
+          safetyMessage: res.message,
+          recommendedAction: res.recommended_action || "",
+        });
       }
       return;
     }
@@ -416,6 +431,9 @@
     $("setTensorSplit").value = info.settings.tensor_split || "";
     if ($("setKvQualityMode")) $("setKvQualityMode").value = info.settings.kv_quality_mode || "balanced";
     if ($("setSpeculativeMode")) $("setSpeculativeMode").value = info.settings.speculative_mode || "auto";
+    if (!info.settings.terms_accepted_v1 && $("termsModal")) {
+      openModal("termsModal");
+    }
     renderInstalled(await api("list_models"));
     renderHistory(await api("get_chat_history"));
     state.catalog = await api("list_catalog_models");
@@ -589,6 +607,9 @@
     } else {
       $("deviceAlertAlts").innerHTML = "";
     }
+    if ($("btnForceDownload")) {
+      $("btnForceDownload").style.display = res.safety_blocked ? "none" : "inline-block";
+    }
     openModal("deviceAlertModal");
   }
 
@@ -686,6 +707,23 @@
       const res = await api("clear_prompt_cache");
       showToast(`Prompt cache cleared (${res.removed || 0} files removed).`);
       $("btnOpenSettings").click();
+    };
+  }
+
+  if ($("btnViewTerms")) {
+    $("btnViewTerms").onclick = () => {
+      closeModal("settingsModal");
+      openModal("termsModal");
+    };
+  }
+
+  if ($("btnAcceptTerms")) {
+    $("btnAcceptTerms").onclick = async () => {
+      try {
+        await api("save_ui_settings", { terms_accepted_v1: true });
+      } catch (_) {}
+      closeModal("termsModal");
+      showToast("Terms & safety notice accepted.");
     };
   }
 

@@ -643,7 +643,30 @@ class ElzaineInferenceEngine:
             override_disk_free_gb=hw.get("disk_free_gb"),
         )
 
-        # Hard alert only on insufficient free disk space (still overridable via force_download=True)
+        # Unconditional OS disk safety block (<2 GB free): cannot be overridden by force_download
+        disk_free_now = float(dc.get("disk_free_gb", 0.0) or 0.0)
+        if disk_free_now > 0 and disk_free_now < 2.0:
+            return {
+                "success": False,
+                "safety_blocked": True,
+                "device_alert": True,
+                "alert_level": "unsupported",
+                "block_reason": "critical_low_disk",
+                "recommended_action": "free_disk",
+                "model_name": model_name,
+                "title": final_title,
+                "repo_id": final_repo,
+                "size_gb": est_size_gb,
+                "filename": filename,
+                "message": (
+                    f"Safety block: only {disk_free_now:.2f} GB disk space is free (<2.0 GB OS safety margin). "
+                    "Free up disk space before downloading to prevent OS crashes or file corruption."
+                ),
+                "device_check": dc,
+                "alternatives": [],
+            }
+
+        # Alert on insufficient free disk space for this file (overridable if OS margin >=2 GB)
         if not force_download and "insufficient_disk" in dc.get("reasons", []):
             safe_max = max(1.0, dc["live_safe_total_gb"] - COMPUTE_BUFFER_GB - 0.5)
             return {
@@ -1245,6 +1268,17 @@ class ElzaineInferenceEngine:
 
         src_gb = src.stat().st_size / BYTES_PER_GB
         _, free_disk_gb, _, _ = ElzaineCompatibilityEngine.get_vault_storage_gb()
+        if free_disk_gb > 0 and free_disk_gb < 2.0:
+            return {
+                "success": False,
+                "safety_blocked": True,
+                "device_alert": True,
+                "block_reason": "critical_low_disk",
+                "message": (
+                    f"Safety block: only {free_disk_gb:.2f} GB disk space is free (<2.0 GB OS safety margin). "
+                    "Free up disk space before sharding."
+                ),
+            }
         if free_disk_gb > 0 and (src_gb + 2.0) > free_disk_gb:
             return {
                 "success": False,
@@ -1404,6 +1438,50 @@ class ElzaineInferenceEngine:
         )
         pf["device_check"] = dc
 
+        # Hard OS/Hardware Stability Safety Gate (applies to BOTH Free and Pro!)
+        safety = ElzaineCompatibilityEngine.assess_safety_block(
+            spec,
+            ctx_size=eff_ctx,
+            kv_cache_type=eff_kv,
+            streaming_mode=streaming_mode,
+        )
+        warnings: List[str] = []
+        if safety["blocked"]:
+            # Safe Pro UX: if user clicked normal Load (not forcing direct RAM overload) and read-only
+            # SSD Layer Streaming is physically safe (<=2 layers fit + >=2 GB disk), switch to streaming.
+            if (
+                is_pro
+                and not force_load
+                and not streaming_mode
+                and safety["block_reason"] == "exceeds_physical_ceiling"
+                and safety["recommended_action"] == "ssd_streaming"
+            ):
+                stream_safety = ElzaineCompatibilityEngine.assess_safety_block(
+                    spec, ctx_size=eff_ctx, kv_cache_type="q4_0", streaming_mode=True
+                )
+                if not stream_safety["blocked"]:
+                    streaming_mode = True
+                    warnings.append(
+                        "Direct in-memory load blocked for stability; automatically switched to safe read-only SSD Layer Streaming (~2 layers in RAM)."
+                    )
+                    safety = stream_safety
+
+        if safety["blocked"]:
+            return {
+                "success": False,
+                "safety_blocked": True,
+                "blocked_by_safety": True,
+                "force_load_allowed": False,
+                "block_reason": safety["block_reason"],
+                "recommended_action": safety["recommended_action"],
+                "safety": safety,
+                "real_param_b": param_b,
+                "param_source": counted["source"],
+                "preflight": pf,
+                "device_check": dc,
+                "message": safety["message"],
+            }
+
         # Free users: NO 9B cap — blocked ONLY if model exceeds raw unoptimized system capacity
         if not is_pro and not pf["fits"]:
             return {
@@ -1422,7 +1500,6 @@ class ElzaineInferenceEngine:
             }
 
         # Gather explicit honest warnings
-        warnings: List[str] = []
         if counted.get("uncertain_size"):
             warnings.append(
                 f"Header unreadable/corrupted; estimated size as ~{param_b:.1f}B ({counted['source']})."

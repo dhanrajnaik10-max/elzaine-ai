@@ -337,11 +337,29 @@
       </div>
       <div class="code-preview" id="vaultSummaryBox">Loading SQLite vault info...</div>
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-danger btn-sm" id="btnClearHistory">Clear Chat History</button>
           <button class="btn btn-sm" id="btnClearPromptCache">Clear Prompt Cache</button>
+          <button class="btn btn-sm" id="btnViewTerms">Terms &amp; Safety</button>
         </div>
         <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-Time Offline Terms of Use & Safety Disclaimer Modal -->
+  <div class="modal-backdrop" id="termsModal">
+    <div class="modal" style="max-width:560px;border-color:rgba(99,102,241,0.5);">
+      <div class="modal-head">
+        <h2>Terms of Use &amp; Hardware Safety Notice</h2>
+      </div>
+      <div style="font-size:12.5px;color:var(--text-muted);line-height:1.55;display:flex;flex-direction:column;gap:8px;">
+        <p>Elzaine AI runs neural networks locally on your CPU, GPU, RAM, and SSD. Sustained heavy workloads cause heat, fan noise, and storage read/write activity similar to gaming or rendering.</p>
+        <p><b>Built-in Hard Safety Blocks (Free &amp; Pro):</b> To protect system stability, Elzaine blocks critically low OS disk (&lt;2.0 GB free), direct in-memory loads far above physical usable RAM+VRAM, physically impossible streaming (where ~2 layers exceed RAM), and heavy FP16 conversions on ≤16 GB RAM.</p>
+        <p><b>"AS IS" Disclaimer:</b> Provided "AS IS" without warranties. You remain responsible for proper cooling, healthy PSU/battery hardware, saving open work in other apps, and third-party Hugging Face model licenses. See <code>TERMS.md</code> in the app folder for full terms (including the 14-day refund policy and statutory consumer rights).</p>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+        <button class="btn btn-primary" id="btnAcceptTerms">I Understand &amp; Accept</button>
       </div>
     </div>
   </div>
