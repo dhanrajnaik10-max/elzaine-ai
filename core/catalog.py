@@ -9,7 +9,11 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-_CATALOG_PATH = Path(__file__).resolve().parent / "catalog_data.json"
+from . import BASE_DIR
+
+_CATALOG_PATH = BASE_DIR / "core" / "catalog_data.json"
+if not _CATALOG_PATH.is_file():
+    _CATALOG_PATH = Path(__file__).resolve().parent / "catalog_data.json"
 
 PROFESSION_PROMPTS: Dict[str, str] = {
     "general": "You are Elzaine AI, a concise, accurate, 100% offline local AI assistant.",

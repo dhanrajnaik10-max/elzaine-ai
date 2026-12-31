@@ -5,7 +5,7 @@
 #define AppName "Elzaine AI"
 #define AppVersion "0.0.4"
 #define AppPublisher "Elzaine AI"
-#define AppURL "https://elzaine-ai.pages.dev"
+#define AppURL "https://github.com/dhanrajnaik10-max/elzaine-ai"
 #define AppExeName "ElzaineAI.exe"
 
 [Setup]
@@ -38,6 +38,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\dist\ElzaineAI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Remove empty legacy {app}\ui folder created by the initial v0.0.4 build
+Type: dirifempty; Name: "{app}\ui"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

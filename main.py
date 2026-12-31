@@ -290,10 +290,17 @@ class ElzaineDesktopAPI:
 
 
 def main() -> None:
+    ui_path = (UI_DIR / "index.html").resolve()
     if "--health-check" in sys.argv:
+        if not ui_path.is_file():
+            logger.error("UI entrypoint missing at %s", ui_path)
+            sys.exit(2)
         api = ElzaineDesktopAPI()
         info = api.get_bootstrap_info()
-        print(f"Elzaine AI v{info['app_version']} OK | RSS={info['vault']['app_rss_mb']} MB | WS={info['ws_url']}")
+        print(
+            f"Elzaine AI v{info['app_version']} OK | UI={ui_path} | "
+            f"RSS={info['vault']['app_rss_mb']} MB | WS={info['ws_url']}"
+        )
         api.shutdown()
         return
 
@@ -301,8 +308,11 @@ def main() -> None:
         logger.error("pywebview is not installed. Install via: pip install -r requirements.txt")
         sys.exit(1)
 
+    if not ui_path.is_file():
+        logger.error("Bundled UI missing at %s", ui_path)
+        sys.exit(2)
+
     api = ElzaineDesktopAPI()
-    ui_path = UI_DIR / "index.html"
     window = webview.create_window(
         title=f"Elzaine AI v{APP_VERSION} — Private Local LLM Engine",
         url=str(ui_path),

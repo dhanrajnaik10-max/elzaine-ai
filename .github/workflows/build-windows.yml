@@ -26,20 +26,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "tools\llama-cpp" | Out-Null
-          try {
-            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ElzaineAI-CI" }
-            $asset = $rel.assets | Where-Object { $_.name -match "win-cpu-x64\.zip$" -or $_.name -match "win-avx2-x64\.zip$" } | Select-Object -First 1
-            if ($asset) {
-              Write-Host "Downloading $($asset.name)..."
-              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "llama-cpp-win.zip"
-              Expand-Archive -Path "llama-cpp-win.zip" -DestinationPath "tools\llama-cpp" -Force
-              Remove-Item "llama-cpp-win.zip" -Force
-            } else {
-              Write-Warning "No matching llama.cpp Windows x64 zip asset found; building installer without bundled runtime."
-            }
-          } catch {
-            Write-Warning "Could not fetch llama.cpp release: $_"
+          python tools\fetch_llama_cpp.py --backend cpu
+          $srv = Get-ChildItem -Path "tools\llama-cpp" -Recurse -Filter "llama-server.exe" | Select-Object -First 1
+          if (-not $srv) {
+            throw "Expected llama-server.exe inside tools\llama-cpp after download!"
           }
+          Write-Host "Found llama-server.exe at: $($srv.FullName) ($($srv.Length) bytes)"
 
       - name: Install dependencies and PyInstaller
         shell: pwsh
@@ -59,6 +51,26 @@ jobs:
         shell: pwsh
         run: |
           .\build_windows.ps1 -SkipVenv
+          Write-Host "[*] Verifying packaged bundle contents..." -ForegroundColor Cyan
+          $required = @(
+            "dist\ElzaineAI\ElzaineAI.exe",
+            "dist\ElzaineAI\_internal\ui\index.html",
+            "dist\ElzaineAI\_internal\ui\app.js",
+            "dist\ElzaineAI\_internal\ui\styles.css",
+            "dist\ElzaineAI\_internal\ui\logo.png",
+            "dist\ElzaineAI\_internal\core\catalog_data.json",
+            "dist\ElzaineAI\_internal\core\calibration_sample.txt"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "Missing required bundled file: $f" }
+            Write-Host "  OK: $f ($((Get-Item $f).Length) bytes)"
+          }
+          $srvBundled = Get-ChildItem -Path "dist\ElzaineAI\_internal\tools\llama-cpp" -Recurse -Filter "llama-server.exe" | Select-Object -First 1
+          if (-not $srvBundled) { throw "Missing bundled llama-server.exe in dist\ElzaineAI\_internal\tools\llama-cpp!" }
+          Write-Host "  OK: $($srvBundled.FullName) ($($srvBundled.Length) bytes)"
+          $proc = Start-Process -FilePath "dist\ElzaineAI\ElzaineAI.exe" -ArgumentList "--health-check" -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) { throw "ElzaineAI.exe --health-check failed with exit code $($proc.ExitCode)" }
+          Write-Host "  OK: ElzaineAI.exe --health-check exited 0"
           $exe = Get-Item "package\ElzaineAI-Setup-*.exe" | Select-Object -First 1
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
           "$hash  $($exe.Name)" | Out-File -FilePath "package\SHA256SUMS.txt" -Encoding ascii

@@ -693,6 +693,54 @@ class TestElzaineV004(unittest.TestCase):
         finally:
             eng.shutdown()
 
+    def test_frozen_meipass_ui_and_llama_asset_selection(self) -> None:
+        import importlib
+        from unittest.mock import patch
+        import core as core_pkg
+        from tools.fetch_llama_cpp import _select_asset
+
+        # 1. Simulate PyInstaller 6.x onedir layout: datas live inside _internal/ (sys._MEIPASS)
+        app_dir = self.tmp_path / "ElzaineAI"
+        internal = app_dir / "_internal"
+        ui_internal = internal / "ui"
+        ui_internal.mkdir(parents=True)
+        (ui_internal / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+        exe_path = app_dir / "ElzaineAI.exe"
+        exe_path.write_bytes(b"MZ")
+        elz_home = self.tmp_path / "user_home"
+
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "_MEIPASS", str(internal), create=True),
+            patch.object(sys, "executable", str(exe_path)),
+            patch.dict(os.environ, {"ELZAINE_HOME": str(elz_home)}, clear=False),
+        ):
+            reloaded = importlib.reload(core_pkg)
+            self.assertEqual(reloaded.BASE_DIR, internal.resolve())
+            self.assertEqual(reloaded.APP_EXE_DIR, app_dir.resolve())
+            self.assertEqual(reloaded.UI_DIR, ui_internal.resolve())
+            self.assertTrue((reloaded.UI_DIR / "index.html").is_file())
+            self.assertFalse((app_dir / "ui").exists())  # must NOT create empty <exe_dir>/ui!
+
+        # Restore dev core module paths
+        importlib.reload(core_pkg)
+
+        # 2. Verify Windows llama.cpp asset matcher picks bin-win-cpu-x64.zip
+        assets = [
+            {"name": "nightly-tag.txt"},
+            {"name": "llama-b13849-bin-win-cpu-arm64.zip"},
+            {"name": "llama-b13849-bin-win-cpu-x64.zip"},
+            {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip"},
+            {"name": "llama-b13849-bin-win-cuda-12.4-x64.zip"},
+        ]
+        cpu_hit = _select_asset(assets, "Windows", "cpu")
+        self.assertIsNotNone(cpu_hit)
+        self.assertEqual(cpu_hit["name"], "llama-b13849-bin-win-cpu-x64.zip")
+        cuda_hit = _select_asset(assets, "Windows", "cuda")
+        self.assertIsNotNone(cuda_hit)
+        self.assertEqual(cuda_hit["name"], "llama-b13849-bin-win-cuda-12.4-x64.zip")
+        self.assertIsNone(_select_asset([{"name": "nightly-tag.txt"}], "Windows", "cpu"))
+
 
 if __name__ == "__main__":
     unittest.main()

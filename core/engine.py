@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import DATA_DIR, LLAMA_CPP_DIR, MODELS_DIR
+from . import APP_EXE_DIR, BASE_DIR, DATA_DIR, LLAMA_CPP_DIR, MODELS_DIR
 from .catalog import HF_STRUCTURED_CATALOG, PROFESSION_PROMPTS
 from .compatibility import (
     BYTES_PER_GB,
@@ -55,7 +55,9 @@ from .gguf_meta import (
 )
 from .licensing import PRO_RECOMMENDED_MAX_PARAM_B
 
-CALIBRATION_CORPUS_PATH: Path = Path(__file__).resolve().parent / "calibration_sample.txt"
+CALIBRATION_CORPUS_PATH: Path = BASE_DIR / "core" / "calibration_sample.txt"
+if not CALIBRATION_CORPUS_PATH.is_file():
+    CALIBRATION_CORPUS_PATH = Path(__file__).resolve().parent / "calibration_sample.txt"
 SLOT_CACHE_DIR: Path = DATA_DIR / "prompt_cache"
 PROMPT_CACHE_MAX_MB: float = 512.0
 PROMPT_CACHE_MAX_AGE_DAYS: int = 14
@@ -85,13 +87,27 @@ def _find_free_port(preferred: int = 18080) -> int:
 
 
 def _find_binary(name: str) -> Optional[Path]:
-    """Finds native llama.cpp binaries in tools/llama-cpp/, bin/, or PATH."""
+    """Finds native llama.cpp binaries in bundled _internal, beside exe, bin/, or PATH."""
     candidates = [name, f"{name}.exe"] if os.name == "nt" else [name]
-    for folder in (LLAMA_CPP_DIR, LLAMA_CPP_DIR / "bin", Path(__file__).resolve().parent.parent / "bin"):
+    search_dirs = (
+        APP_EXE_DIR / "tools" / "llama-cpp",
+        APP_EXE_DIR / "tools" / "llama-cpp" / "bin",
+        LLAMA_CPP_DIR,
+        LLAMA_CPP_DIR / "bin",
+        APP_EXE_DIR / "bin",
+        BASE_DIR / "bin",
+    )
+    for folder in search_dirs:
         for c in candidates:
             p = folder / c
             if p.is_file():
                 return p
+    for root_dir in (APP_EXE_DIR / "tools" / "llama-cpp", LLAMA_CPP_DIR):
+        if root_dir.is_dir():
+            for c in candidates:
+                for match in sorted(root_dir.rglob(c)):
+                    if match.is_file():
+                        return match
     for c in candidates:
         found = shutil.which(c)
         if found:

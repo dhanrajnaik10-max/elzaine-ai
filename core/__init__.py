@@ -13,13 +13,27 @@ from pathlib import Path
 APP_NAME = "ElzaineAI"
 APP_VERSION = "0.0.4"
 
-# Bundle/source root (read-only inside PyInstaller installs)
+# Exe/project root (writable in dev; read-only install root when frozen)
 if getattr(sys, "frozen", False):
-    BASE_DIR: Path = Path(sys.executable).resolve().parent
+    APP_EXE_DIR: Path = Path(sys.executable).resolve().parent
+    # PyInstaller 6.x onedir places bundled datas inside sys._MEIPASS (<exe_dir>/_internal)
+    BASE_DIR: Path = Path(getattr(sys, "_MEIPASS", APP_EXE_DIR)).resolve()
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
+    APP_EXE_DIR = BASE_DIR
 
-UI_DIR: Path = BASE_DIR / "ui"
+
+def _resolve_ui_dir() -> Path:
+    bundled = BASE_DIR / "ui"
+    if (bundled / "index.html").is_file():
+        return bundled
+    beside_exe = APP_EXE_DIR / "ui"
+    if (beside_exe / "index.html").is_file():
+        return beside_exe
+    return bundled
+
+
+UI_DIR: Path = _resolve_ui_dir()
 TOOLS_DIR: Path = BASE_DIR / "tools"
 LLAMA_CPP_DIR: Path = TOOLS_DIR / "llama-cpp"
 
@@ -35,7 +49,7 @@ def _resolve_user_root() -> Path:
             if local_app_data:
                 return Path(local_app_data) / APP_NAME
         return Path.home() / f".{APP_NAME.lower()}"
-    return BASE_DIR
+    return APP_EXE_DIR
 
 
 USER_ROOT: Path = _resolve_user_root()
@@ -47,7 +61,7 @@ LEGACY_HISTORY_PATH: Path = DATA_DIR / "chat_history.json"
 LEGACY_MODELS_PATH: Path = DATA_DIR / "installed_models.json"
 LEGACY_USERS_CSV_PATH: Path = DATA_DIR / "users.csv"
 
-for _d in (DATA_DIR, MODELS_DIR, UI_DIR):
+for _d in (DATA_DIR, MODELS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
@@ -59,6 +73,7 @@ logger = logging.getLogger("elzaine.core")
 __all__ = [
     "APP_NAME",
     "APP_VERSION",
+    "APP_EXE_DIR",
     "BASE_DIR",
     "USER_ROOT",
     "UI_DIR",

@@ -27,6 +27,7 @@ from typing import Dict, List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "tools" / "llama-cpp"
 GITHUB_API_LATEST = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+GITHUB_API_RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15"
 GITHUB_API_TAG = "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{tag}"
 
 
@@ -42,9 +43,9 @@ def _select_asset(assets: List[Dict], system: str, backend: str) -> Optional[Dic
     sys_low = system.lower()
     if sys_low.startswith("win"):
         patterns = (
-            [r"win-cuda.*x64\.zip$"] if backend == "cuda"
+            [r"^llama-.*win-cuda.*x64\.zip$", r"win-cuda.*x64\.zip$"] if backend == "cuda"
             else [r"win-vulkan-x64\.zip$"] if backend == "vulkan"
-            else [r"win-cpu-x64\.zip$", r"win-avx2-x64\.zip$"]
+            else [r"bin-win-cpu-x64\.zip$", r"win-cpu-x64\.zip$", r"win-avx2-x64\.zip$"]
         )
     elif sys_low == "darwin":
         patterns = [r"macos-arm64\.zip$"] if platform.machine().lower() in ("arm64", "aarch64") else [r"macos-x64\.zip$"]
@@ -74,12 +75,24 @@ def main() -> None:
     print(f"Runtime dir: {OUT_DIR}")
     print(f"Installed binaries: {found or 'none'}")
 
-    url = GITHUB_API_LATEST if args.tag == "latest" else GITHUB_API_TAG.format(tag=args.tag)
-    req = urllib.request.Request(url, headers={"User-Agent": "ElzaineAI-Fetcher/0.0.4"})
-    with urllib.request.urlopen(req, timeout=15.0) as resp:
-        rel = json.loads(resp.read().decode("utf-8"))
+    def _fetch_json(api_url: str):
+        req = urllib.request.Request(api_url, headers={"User-Agent": "ElzaineAI-Fetcher/0.0.4"})
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
+    url = GITHUB_API_LATEST if args.tag == "latest" else GITHUB_API_TAG.format(tag=args.tag)
+    rel = _fetch_json(url)
     asset = _select_asset(rel.get("assets", []), platform.system(), args.backend)
+
+    # ggml-org/llama.cpp 'latest' can be a meta-release (only nightly-tag.txt); scan recent b* builds.
+    if not asset and args.tag == "latest":
+        for cand in _fetch_json(GITHUB_API_RELEASES):
+            hit = _select_asset(cand.get("assets", []), platform.system(), args.backend)
+            if hit:
+                rel = cand
+                asset = hit
+                break
+
     if not asset:
         print(f"ERROR: No matching asset found in release {rel.get('tag_name')} for {platform.system()}/{args.backend}.", file=sys.stderr)
         sys.exit(1)

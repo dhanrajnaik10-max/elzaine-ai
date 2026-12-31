@@ -19,14 +19,17 @@ EXCLUDED_MODULES = [
 datas = [
     (str(ROOT / "ui"), "ui"),
     (str(ROOT / "core" / "catalog_data.json"), "core"),
+    (str(ROOT / "core" / "calibration_sample.txt"), "core"),
 ]
 
 # Bundle native llama.cpp binaries if placed in tools/llama-cpp/
 llama_dir = ROOT / "tools" / "llama-cpp"
 if llama_dir.is_dir():
-    for item in llama_dir.iterdir():
+    for item in sorted(llama_dir.rglob("*")):
         if item.is_file() and item.suffix.lower() in (".exe", ".dll", ".py"):
-            datas.append((str(item), "tools/llama-cpp"))
+            rel_parent = item.relative_to(llama_dir).parent
+            dest = str(Path("tools/llama-cpp") / rel_parent) if str(rel_parent) != "." else "tools/llama-cpp"
+            datas.append((str(item), dest))
 
 a = Analysis(
     [str(ROOT / "main.py")],
