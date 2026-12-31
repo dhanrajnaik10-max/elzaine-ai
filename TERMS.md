@@ -38,5 +38,5 @@ Prompts, chat history (`data/elzaine.db`), and local inference stay on your devi
 **14-Day Money-Back Guarantee:** If Elzaine Pro fails to function properly on your supported Windows 10/11 (x64) device, reply to your Lemon Squeezy or Razorpay receipt email within 14 days of purchase for a full refund.
 
 ## 8. Governing Law & Contact
-- **Publisher / Contact:** `[REPLACE WITH YOUR NAME / BUSINESS & SUPPORT EMAIL]`
+- **Publisher / Contact:** Elzaine AI — `elzaineai@gmail.com`
 - **Governing Law:** Laws of India; courts of `[REPLACE WITH YOUR CITY, STATE, INDIA]` (without depriving consumers of mandatory local protections where applicable).
