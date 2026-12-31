@@ -192,7 +192,7 @@
     "tier": "Master Option \u2022 LaTeX Papers, Statistical Modeling & Citations",
     "param_b": 12.0,
     "is_moe": false,
-    "pro_required": true
+    "pro_required": false
   },
   {
     "category": "Post Graduate",
@@ -244,7 +244,7 @@
     "tier": "PG Software \u2022 Kernel Dev, High-Performance Computing & ML Ops",
     "param_b": 14.0,
     "is_moe": false,
-    "pro_required": true
+    "pro_required": false
   },
   {
     "category": "Work",
@@ -374,7 +374,7 @@
     "tier": "Industry: Hardware \u2022 Verilog/VHDL RTL Synthesis, PCB & Firmware",
     "param_b": 16.0,
     "is_moe": true,
-    "pro_required": true
+    "pro_required": false
   },
   {
     "category": "Industry",
@@ -529,7 +529,7 @@
     "quant": "IQ3_M",
     "param_b": 24.0,
     "is_moe": false,
-    "pro_required": true,
+    "pro_required": false,
     "tier": "Pro 24B Dense \u2022 High-precision reasoning squeezed onto 8 GB VRAM + 16 GB RAM"
   },
   {
@@ -542,7 +542,7 @@
     "quant": "IQ2_M",
     "param_b": 32.0,
     "is_moe": false,
-    "pro_required": true,
+    "pro_required": false,
     "tier": "Pro 32B Dense \u2022 Extreme imatrix squeeze for complex architecture & analysis"
   },
   {
@@ -555,7 +555,7 @@
     "quant": "IQ3_XS",
     "param_b": 30.0,
     "is_moe": true,
-    "pro_required": true,
+    "pro_required": false,
     "tier": "Pro 30B MoE (3B Active) \u2022 Fast CPU+GPU routed-expert offloading"
   },
   {
@@ -568,7 +568,7 @@
     "quant": "IQ2_XXS",
     "param_b": 47.0,
     "is_moe": true,
-    "pro_required": true,
+    "pro_required": false,
     "tier": "Pro 47B MoE \u2022 Flagship sparse mixture-of-experts via --n-cpu-moe"
   }
 ]

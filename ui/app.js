@@ -58,10 +58,8 @@
     if (apiBadge && t.server) {
       apiBadge.textContent = t.server.api_proxy_running
         ? `:${t.server.api_proxy_port}`
-        : state.license.is_pro
-          ? "Ready"
-          : "Pro";
-      apiBadge.className = t.server.api_proxy_running ? "badge badge-ok" : "badge badge-pro";
+        : "Ready";
+      apiBadge.className = "badge badge-ok";
     }
   }
 
@@ -87,30 +85,14 @@
   }
 
   function updateLicenseUI(lic) {
-    state.license = lic || { is_pro: false };
-    const card = $("licenseCard");
-    if (state.license.is_pro) {
-      card.classList.add("pro");
-      setText("licenseTierTitle", "Elzaine Pro");
-      const b = $("licenseTierBadge");
-      b.textContent = "Lifetime";
+    state.license = lic || { is_pro: true };
+    setText("licenseTierTitle", "Free & Open Source");
+    const b = $("licenseTierBadge");
+    if (b) {
+      b.textContent = "MIT";
       b.className = "badge badge-ok";
-      setText("licenseTierSub", state.license.email || "20B–50B, Quant Lab, Dual-GPU & API unlocked.");
-      $("btnActivatePro").textContent = "Manage License";
-      $("btnDeactivateLicense").style.display = "inline-block";
-    } else {
-      card.classList.remove("pro");
-      setText("licenseTierTitle", "Elzaine Free");
-      const b = $("licenseTierBadge");
-      b.textContent = "≤ 9B";
-      b.className = "badge badge-free";
-      setText("licenseTierSub", "Unlock 20B–50B MoE, Quant Lab, Dual-GPU & API Server.");
-      $("btnActivatePro").textContent = "Activate Pro Key";
-      $("btnDeactivateLicense").style.display = "none";
     }
-    $("licenseStatusDetail").innerHTML = state.license.is_pro
-      ? `<b>Active:</b> ${state.license.tier_label}<br>Mode: ${state.license.activation_mode}<br>Key: <code>${state.license.key_masked}</code>`
-      : `Free tier lets you <b>download and run any model size</b> that fits your PC natively with unoptimized <code>f16</code> KV cache (no 9B cap!). Upgrade once (<b>$15 Global</b> / <b>₹799 India UPI</b>) to unlock RAM/KV compression (<code>q4_0</code> / <code>q8_0/q4_0</code>), MoE offloading, SSD layer streaming, Quant Lab, Speculative Decoding, Prompt Caching, Dual-GPU splitting, and the local OpenAI API server.`;
+    setText("licenseTierSub", "Every feature is unlocked free for everyone—no keys or subscriptions.");
   }
 
   function appendMessage(role, text) {
@@ -148,7 +130,7 @@
       item.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.title || m.name}</strong>
-          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.needs_pro_ram_opt ? '<span class="badge badge-pro">Pro RAM Opt</span>' : m.exceeds_pro_recommended && state.license.is_pro ? '<span class="badge badge-warn">&gt;50B</span>' : ""}
+          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B</span>' : ""}
         </div>
         <div class="meta">
           <span>${m.quant} • ${m.size_gb} GB${m.param_b ? ` • ${Number(m.param_b).toFixed(1)}B` : ""}${m.is_moe ? " • MoE" : ""}</span>
@@ -210,17 +192,12 @@
               : m.compatibility === "Tight Fit"
                 ? "badge-warn"
                 : "badge-err";
-      const needsOpt = Boolean(m.needs_pro_ram_opt);
       const dlBtnLabel =
         m.alert_level === "unsupported"
           ? "⚠ Low Disk"
-          : needsOpt
-            ? "Download (Needs Pro Opt)"
-            : m.alert_level === "disk_streaming"
-              ? "Download (SSD Stream)"
-              : m.free_runs_natively && !state.license.is_pro
-                ? "Download (Fits PC Free)"
-                : "Download";
+          : m.alert_level === "disk_streaming"
+            ? "Download (SSD Stream)"
+            : "Download";
 
       const card = document.createElement("div");
       card.className = "model-card";
@@ -236,9 +213,7 @@
         <div class="model-card-tags">
           <span class="badge badge-free">${m.quant || "Q4_K_M"} • ${m.size_gb} GB</span>
           ${m.is_moe ? '<span class="badge badge-moe">MoE</span>' : ""}
-          ${needsOpt ? '<span class="badge badge-pro">Needs Pro RAM Opt</span>' : ""}
-          ${m.free_runs_natively && !state.license.is_pro ? '<span class="badge badge-ok">Runs Natively</span>' : ""}
-          ${m.exceeds_pro_recommended && state.license.is_pro ? '<span class="badge badge-warn">&gt;50B Tier</span>' : ""}
+          ${m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B Tier</span>' : ""}
         </div>
         <div class="model-card-sub" style="${m.alert_level === "unsupported" ? "color:#fca5a5;" : ""}">${m.compat_msg || ""}</div>
         ${dl ? `
@@ -247,7 +222,7 @@
         ` : ""}
         <div class="model-card-actions">
           ${m.downloaded
-            ? `<button class="btn btn-primary btn-sm" data-act="load">${needsOpt ? "Load (Needs Pro Opt)" : "Load"}</button>`
+            ? `<button class="btn btn-primary btn-sm" data-act="load">Load</button>`
             : dl && dl.status === "downloading"
               ? `<button class="btn btn-sm" data-act="pause">Pause</button>`
               : dl && dl.status === "paused"
@@ -305,8 +280,6 @@
   function renderPreflightModal(filename, pf, opts = {}) {
     state.lastPreflightFile = filename;
     state.lastPreflightPlan = pf.auto_compress_plan || null;
-    const isPro = Boolean(state.license.is_pro);
-    const blockedByCapacity = Boolean(opts.blockedByCapacity);
     const safetyBlocked = Boolean(opts.safetyBlocked);
     const recommendedAction = String(opts.recommendedAction || "");
     const procs = (pf.top_processes || [])
@@ -320,13 +293,8 @@
       </div>
       ${safetyBlocked ? `
         <div class="msg system" style="margin-top:10px;border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.16);color:#fecaca;">
-          <b>Blocked for System Safety (Applies to Free &amp; Pro):</b> Direct override is disabled to prevent severe swap thrashing, OS crashes, or data loss.
-          ${recommendedAction === "ssd_streaming" && isPro ? " Switch to read-only SSD Layer Streaming below." : " Free disk space, lower context/KV cache, or choose a smaller model."}
-        </div>` : blockedByCapacity ? `
-        <div class="msg system" style="margin-top:10px;border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.12);color:#fecaca;">
-          <b>Blocked on Free Tier:</b> This model exceeds your current system capacity. Close heavy apps below or
-          upgrade to Pro for compression, MoE offloading, and SSD layer streaming.
-          <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" id="btnPreflightUpgrade">Upgrade to Pro</button></div>
+          <b>Blocked for System Safety:</b> Direct override is disabled to prevent severe swap thrashing, OS crashes, or data loss.
+          ${recommendedAction === "ssd_streaming" ? " Switch to read-only SSD Layer Streaming below." : " Free disk space, lower context/KV cache, or choose a smaller model."}
         </div>` : ""}
       <div class="field-grid" style="margin-top:10px;font-size:12px;">
         <div>Weights: <b>${pf.weight_gb} GB</b><br>KV Cache (${pf.offload.kv_cache_type}): <b>${pf.kv_cache_gb} GB</b></div>
@@ -338,7 +306,7 @@
       </div>
       ${pf.device_check && pf.device_check.can_stream_from_ssd && !pf.fits ? `
         <div class="msg system" style="margin-top:10px;border-color:rgba(168,85,247,0.45);background:rgba(168,85,247,0.12);color:#e9d5ff;">
-          <b>SSD Layer Streaming Available (Pro):</b> Only ~2 layers kept in RAM at once
+          <b>SSD Layer Streaming Available:</b> Only ~2 layers kept in RAM at once
           (Peak RAM ~<b>${pf.device_check.peak_streaming_ram_gb} GB</b>, honest wait time ~<b>${pf.device_check.estimated_sec_per_token}s/token</b> on NVMe Gen3).
         </div>` : ""}
       ${pf.fp16_conversion_locked ? `<div class="msg system" style="margin-top:10px;">${pf.fp16_lock_message}</div>` : ""}
@@ -348,17 +316,10 @@
           <table class="proc-table"><thead><tr><th>PID</th><th>Process</th><th>RAM</th></tr></thead><tbody>${procs}</tbody></table>
         </div>` : ""}`;
 
-    const upgBtn = $("btnPreflightUpgrade");
-    if (upgBtn) {
-      upgBtn.onclick = () => {
-        closeModal("preflightModal");
-        openModal("licenseModal");
-      };
-    }
-    $("btnAutoCompress").style.display = isPro && !safetyBlocked && !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
+    $("btnAutoCompress").style.display = !safetyBlocked && !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
     const canStreamOffer = safetyBlocked ? recommendedAction === "ssd_streaming" : (!pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd));
-    $("btnStreamFromSsd").style.display = isPro && filename && canStreamOffer ? "inline-block" : "none";
-    $("btnForceLoad").style.display = isPro && !safetyBlocked && filename ? "inline-block" : "none";
+    $("btnStreamFromSsd").style.display = filename && canStreamOffer ? "inline-block" : "none";
+    $("btnForceLoad").style.display = !safetyBlocked && filename ? "inline-block" : "none";
     openModal("preflightModal");
   }
 
@@ -374,16 +335,11 @@
       filename,
       ctx,
       kv,
-      Boolean(state.license.is_pro),
+      false,
       "",
       Boolean(opts.force),
       Boolean(opts.streaming_mode)
     );
-    if (res.pro_required) {
-      showToast(res.message, 4500);
-      openModal("licenseModal");
-      return;
-    }
     if (res.safety_blocked || res.blocked_by_capacity || (res.preflight_blocked && res.preflight)) {
       showToast(res.message, 5000);
       if (res.safety_blocked) {
@@ -541,13 +497,7 @@
     }
   });
 
-  $("btnOpenQuantLab").onclick = () => {
-    if (!state.license.is_pro) {
-      openModal("licenseModal");
-      return;
-    }
-    openModal("quantModal");
-  };
+  $("btnOpenQuantLab").onclick = () => openModal("quantModal");
 
   function openDeviceAlertModal(res) {
     const dc = res.device_check || {};
@@ -642,36 +592,10 @@
   };
 
   $("btnToggleApi").onclick = async () => {
-    if (!state.license.is_pro) {
-      openModal("licenseModal");
-      return;
-    }
     const status = await api("get_telemetry");
     const next = !(status.server && status.server.api_proxy_running);
     const res = await api("toggle_openai_api_server", next, 8080);
     showToast(res.message);
-  };
-
-  $("btnActivatePro").onclick = () => openModal("licenseModal");
-
-  $("btnSubmitLicense").onclick = async () => {
-    const key = $("licenseKeyInput").value.trim();
-    const res = await api("activate_license_key", key);
-    showToast(res.message);
-    if (res.success) {
-      updateLicenseUI(res.status);
-      $("licenseKeyInput").value = "";
-      state.catalog = await api("list_catalog_models");
-      renderCatalog();
-      renderInstalled(await api("list_models"));
-      closeModal("licenseModal");
-    }
-  };
-
-  $("btnDeactivateLicense").onclick = async () => {
-    const res = await api("deactivate_license");
-    updateLicenseUI(res.status);
-    showToast("License deactivated.");
   };
 
   $("btnOpenSettings").onclick = async () => {

@@ -279,12 +279,8 @@ class ElzaineInferenceEngine:
         atexit.register(self.shutdown)
 
     def _is_pro(self) -> bool:
-        if self._license_checker is None:
-            return False
-        try:
-            return bool(self._license_checker.is_pro())
-        except Exception:
-            return False
+        # 100% free & open-source edition: all optimizations and tools are unlocked for everyone.
+        return True
 
     # ------------------------------------------------------------------
     # Startup Partial Download Recovery (inherited from v0.0.7 + SQLite)
@@ -683,16 +679,16 @@ class ElzaineInferenceEngine:
                 "alternatives": self._suggest_compatible_alternatives(max_weight_gb=safe_max),
             }
 
-        # Non-blocking warnings: Free/Pro CAN download any model, but warn upfront if it won't fit natively
+        # Non-blocking warnings: anyone can download any model, with honest hardware warnings upfront
         if not is_pro and not dc.get("fits_free_unoptimized", False):
             dl_warnings.append(
                 f"{final_title} ({est_size_gb:.1f} GB download) needs ~{dc['free_unoptimized_required_gb']:.1f} GB "
                 f"unoptimized (F16 KV) vs {dc['live_safe_total_gb']:.1f} GB safe free — running it on this PC "
-                "requires Elzaine Pro RAM optimization (or freeing RAM)."
+                "requires RAM optimization (or freeing RAM)."
             )
-        if is_pro and param_b > PRO_RECOMMENDED_MAX_PARAM_B:
+        if param_b > PRO_RECOMMENDED_MAX_PARAM_B:
             dl_warnings.append(
-                f"{final_title} ({param_b:.0f}B) exceeds Pro's recommended {PRO_RECOMMENDED_MAX_PARAM_B:.0f}B tier."
+                f"{final_title} ({param_b:.0f}B) exceeds the recommended {PRO_RECOMMENDED_MAX_PARAM_B:.0f}B desktop tier."
             )
         if dc["alert_level"] in ("disk_streaming", "needs_compression", "unsupported"):
             dl_warnings.append(dc["summary"])
@@ -947,7 +943,7 @@ class ElzaineInferenceEngine:
         return {"success": True, "models": self.list_downloaded_models()}
 
     # ------------------------------------------------------------------
-    # Tier 2: Local "Compress & Run" Quantization Pipeline (Pro)
+    # Tier 2: Local "Compress & Run" Quantization Pipeline
     # ------------------------------------------------------------------
     def start_quantization_job(
         self,
@@ -966,7 +962,7 @@ class ElzaineInferenceEngine:
             return {
                 "success": False,
                 "pro_required": True,
-                "message": "Local Quantization Lab (Compress & Run) requires Elzaine Pro.",
+                "message": "Local Quantization Lab is unavailable.",
             }
 
         src = Path(source_path).expanduser().resolve()
@@ -1260,7 +1256,7 @@ class ElzaineInferenceEngine:
             return {
                 "success": False,
                 "pro_required": True,
-                "message": "Layer-by-Layer Sharder (.elzpack) requires Elzaine Pro.",
+                "message": "Layer-by-Layer Sharder (.elzpack) is unavailable.",
             }
         src = Path(source_path).expanduser().resolve()
         if not src.is_file() or src.suffix.lower() != ".gguf":
@@ -1509,10 +1505,10 @@ class ElzaineInferenceEngine:
         exceeds_system_capacity = (not pf["fits"]) or (dc["alert_level"] in ("disk_streaming", "unsupported", "needs_compression"))
         deficit_gb = float(pf.get("deficit_gb", 0.0) or 0.0)
         risk_level = "low"
-        if is_pro and exceeds_pro_recommended:
+        if exceeds_pro_recommended:
             risk_level = "high"
             warnings.append(
-                f"Exceeds Pro's recommended {PRO_RECOMMENDED_MAX_PARAM_B:.0f}B desktop tier "
+                f"Exceeds the recommended {PRO_RECOMMENDED_MAX_PARAM_B:.0f}B desktop tier "
                 f"(detected {param_b:.1f}B actual parameters). Expect slower responses or heavy RAM/SSD usage."
             )
         if is_pro and exceeds_system_capacity:
@@ -1863,14 +1859,14 @@ class ElzaineInferenceEngine:
             return {"success": False, "text": f"llama-server inference error: {err}"}
 
     # ------------------------------------------------------------------
-    # Pro Feature: Local OpenAI-Compatible API Server (VS Code / Cursor)
+    # Local OpenAI-Compatible API Server (VS Code / Cursor)
     # ------------------------------------------------------------------
     def toggle_openai_api_server(self, enable: bool, port: int = 8080) -> Dict[str, Any]:
         if enable and not self._is_pro():
             return {
                 "success": False,
                 "pro_required": True,
-                "message": "Local OpenAI-Compatible API Server requires Elzaine Pro.",
+                "message": "Local OpenAI-Compatible API Server is unavailable.",
             }
         if not enable:
             self._stop_api_proxy()

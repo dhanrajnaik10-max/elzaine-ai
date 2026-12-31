@@ -10,9 +10,6 @@ psutil==6.1.0
 # NVIDIA NVML GPU telemetry & exact VRAM headroom (optional on non-NVIDIA hosts)
 nvidia-ml-py==12.560.30
 
-# Offline Ed25519 cryptographic license verification & local cache protection
-cryptography==43.0.3
-
 # Lightweight WebSocket client/server support (core/ws_telemetry.py also has stdlib fallback)
 websockets==13.1
 

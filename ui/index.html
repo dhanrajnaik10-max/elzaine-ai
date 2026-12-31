@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Elzaine AI v0.0.4 — Private Local LLM Engine</title>
+  <title>Elzaine AI v0.0.4 — Free Private Local LLM Engine</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
       </picture>
       <div>
         <div class="brand-title">Elzaine AI</div>
-        <div class="brand-ver" id="appVersionLabel">v0.0.4 • Local Engine</div>
+        <div class="brand-ver" id="appVersionLabel">v0.0.4 • Free &amp; Open Source</div>
       </div>
     </div>
 
@@ -33,11 +33,11 @@
       </button>
       <button class="nav-btn" id="btnOpenQuantLab">
         <span>Quantization Lab</span>
-        <span class="badge badge-pro">Pro</span>
+        <span class="badge badge-ok">Free</span>
       </button>
       <button class="nav-btn" id="btnToggleApi">
         <span>OpenAI API Server</span>
-        <span class="badge badge-pro" id="apiBadge">Pro</span>
+        <span class="badge badge-ok" id="apiBadge">Ready</span>
       </button>
       <button class="nav-btn" id="btnOpenSettings">Settings &amp; Storage</button>
     </div>
@@ -51,13 +51,13 @@
 
     <div class="license-card" id="licenseCard">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:12.5px;" id="licenseTierTitle">Elzaine Free</strong>
-        <span class="badge badge-free" id="licenseTierBadge">≤ 9B</span>
+        <strong style="font-size:12.5px;" id="licenseTierTitle">Free &amp; Open Source</strong>
+        <span class="badge badge-ok" id="licenseTierBadge">MIT</span>
       </div>
       <div style="font-size:11px;color:var(--text-muted);" id="licenseTierSub">
-        Unlock 20B–50B MoE, Quant Lab, Dual-GPU &amp; API Server.
+        Every feature is unlocked free for everyone—no keys or subscriptions.
       </div>
-      <button class="btn btn-primary btn-sm" id="btnActivatePro">Activate Pro Key</button>
+      <a class="btn btn-sm" href="https://github.com/dhanrajnaik10-max/elzaine-ai" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;">View on GitHub</a>
     </div>
   </aside>
 
@@ -86,15 +86,15 @@
           <source srcset="logo.webp" type="image/webp" />
           <img src="logo.png" alt="Elzaine AI" />
         </picture>
-        <h1>Private Local AI on Your Laptop</h1>
+        <h1>Private Local AI — Free for Everyone</h1>
         <p>
           100% offline inference powered by managed <b>llama-server</b>, real-time KV-cache
-          compression, Dense/MoE offloading, and live 1 Hz hardware telemetry.
+          compression, Dense/MoE offloading, SSD Layer Streaming, and live 1 Hz hardware telemetry.
         </p>
         <div class="pill-row">
+          <span class="info-pill">All Features Unlocked</span>
           <span class="info-pill">SQLite Storage</span>
           <span class="info-pill">HF ?blobs=true Smart Quants</span>
-          <span class="info-pill">SHA-256 Resumable Downloads</span>
           <span class="info-pill">Zero Data Leaves Device</span>
         </div>
       </div>
@@ -124,7 +124,7 @@
             </select>
             <select id="kvSelect" title="KV Cache quantization">
               <option value="q8_0" selected>KV q8_0</option>
-              <option value="q4_0">KV q4_0 (Pro)</option>
+              <option value="q4_0">KV q4_0</option>
               <option value="f16">KV f16</option>
             </select>
           </div>
@@ -197,11 +197,11 @@
     </div>
   </div>
 
-  <!-- Quantization Lab Modal (Tier 2 Compress & Run + Layer Sharder) -->
+  <!-- Quantization Lab Modal -->
   <div class="modal-backdrop" id="quantModal">
     <div class="modal">
       <div class="modal-head">
-        <h2>Local Quantization &amp; Streaming Lab <span class="badge badge-pro">Pro</span></h2>
+        <h2>Local Quantization &amp; Streaming Lab</h2>
         <button class="btn btn-sm" data-close="quantModal">✕</button>
       </div>
       <div class="model-card-sub" id="quantSafetyNotice">
@@ -274,29 +274,6 @@
     </div>
   </div>
 
-  <!-- Activate Pro Key Modal -->
-  <div class="modal-backdrop" id="licenseModal">
-    <div class="modal">
-      <div class="modal-head">
-        <h2>Elzaine AI Pro License</h2>
-        <button class="btn btn-sm" data-close="licenseModal">✕</button>
-      </div>
-      <div id="licenseStatusDetail" style="font-size:12.5px;color:var(--text-muted);line-height:1.5;"></div>
-      <div class="field-row">
-        <label>Enter License Key (Offline <code>ELZ1...</code> or Lemon Squeezy Key)</label>
-        <input type="text" id="licenseKeyInput" placeholder="ELZ1.xxxxx.yyyyy or XXXXXXXX-XXXX-XXXX-XXXX" />
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="btn btn-sm" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Buy Global ($15)</a>
-        <a class="btn btn-sm" href="https://pages.razorpay.com/elzaine-ai-pro" target="_blank" rel="noopener">Buy India UPI (₹799)</a>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
-        <button class="btn btn-danger btn-sm" id="btnDeactivateLicense" style="display:none;">Deactivate</button>
-        <button class="btn btn-primary" id="btnSubmitLicense">Activate Pro Key</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Settings & Storage Modal -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
@@ -314,13 +291,13 @@
           </select>
         </div>
         <div class="field-row">
-          <label>Dual-GPU Tensor Split (Pro)</label>
+          <label>Dual-GPU Tensor Split</label>
           <input type="text" id="setTensorSplit" placeholder="e.g. 0.6,0.4" />
         </div>
       </div>
       <div class="field-grid">
         <div class="field-row">
-          <label>KV Cache Quality Mode (Pro)</label>
+          <label>KV Cache Quality Mode</label>
           <select id="setKvQualityMode">
             <option value="balanced">Balanced (q8/q4 ladder ≤8K ctx)</option>
             <option value="precision">Precision (keep q8_0/q8_0)</option>
@@ -328,7 +305,7 @@
           </select>
         </div>
         <div class="field-row">
-          <label>Speculative Draft Mode (Pro)</label>
+          <label>Speculative Draft Mode</label>
           <select id="setSpeculativeMode">
             <option value="auto">Auto (only when spare VRAM ≥1 GB)</option>
             <option value="off">Off</option>
@@ -354,9 +331,9 @@
         <h2>Terms of Use &amp; Hardware Safety Notice</h2>
       </div>
       <div style="font-size:12.5px;color:var(--text-muted);line-height:1.55;display:flex;flex-direction:column;gap:8px;">
-        <p>Elzaine AI runs neural networks locally on your CPU, GPU, RAM, and SSD. Sustained heavy workloads cause heat, fan noise, and storage read/write activity similar to gaming or rendering.</p>
-        <p><b>Built-in Hard Safety Blocks (Free &amp; Pro):</b> To protect system stability, Elzaine blocks critically low OS disk (&lt;2.0 GB free), direct in-memory loads far above physical usable RAM+VRAM, physically impossible streaming (where ~2 layers exceed RAM), and heavy FP16 conversions on ≤16 GB RAM.</p>
-        <p><b>"AS IS" Disclaimer:</b> Provided "AS IS" without warranties. You remain responsible for proper cooling, healthy PSU/battery hardware, saving open work in other apps, and third-party Hugging Face model licenses. See <code>TERMS.md</code> in the app folder for full terms (including the 14-day refund policy and statutory consumer rights).</p>
+        <p>Elzaine AI is <b>100% free and open source (MIT License)</b>. It runs neural networks locally on your CPU, GPU, RAM, and SSD, which causes sustained heat, fan noise, and storage activity similar to gaming or rendering.</p>
+        <p><b>Built-in Hard Safety Blocks:</b> To protect system stability, Elzaine blocks critically low OS disk (&lt;2.0 GB free), direct in-memory loads far above physical usable RAM+VRAM, physically impossible streaming (where ~2 layers exceed RAM), and heavy FP16 conversions on ≤16 GB RAM.</p>
+        <p><b>"AS IS" Disclaimer:</b> Provided "AS IS" without warranties. You remain responsible for proper cooling, healthy PSU/battery hardware, saving open work in other apps, and third-party Hugging Face model licenses. See <code>TERMS.md</code> in the app folder for full details.</p>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
         <button class="btn btn-primary" id="btnAcceptTerms">I Understand &amp; Accept</button>

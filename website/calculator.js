@@ -211,10 +211,7 @@
       speedText = `~${secPerToken.toFixed(secPerToken >= 10 ? 0 : 1)}s/tok (${(60 / secPerToken).toFixed(1)} tok/min)`;
     }
 
-    const f16KvGb = calcKvGb(model, state.ctx, "f16");
-    const freeReqUnoptGb = weightGb + f16KvGb + COMPUTE_BUFFER_GB;
-    const freeFitsUnopt = freeReqUnoptGb <= totalSafe;
-    const proRequired = !freeFitsUnopt;
+    const proRequired = false;
     const fp16Locked = state.ramGb <= 16 && model.paramB > 14.0;
     const reply250Sec = secPerToken * 250;
 
@@ -225,7 +222,7 @@
     }
     if (!fitsInMemory) {
       constraints.push(`Full ${weightGb.toFixed(1)} GB weights exceed your ${totalSafe.toFixed(1)} GB safe ceiling — streams 1–2 layers (~${peakStreamRamGb.toFixed(1)} GB peak RAM) from ${stor.label}.`);
-      constraints.push(`Latency warning: A 250-token reply takes ~${formatDuration(reply250Sec)} on ${stor.label} (${stor.bwGbps} GB/s). Best for overnight/deep offline jobs.`);
+      constraints.push(`Latency warning: A 250-token reply takes ~${formatDuration(reply250Sec)} on ${stor.label} (${stor.bwGbps} GB/s). Best for deep offline jobs.`);
       if (state.storage === "sata_ssd" || state.storage === "hdd") {
         constraints.push(`Storage bottleneck: Upgrading to NVMe Gen3/Gen4 speeds up SSD streaming by ${((2.8) / stor.bwGbps).toFixed(1)}–${((5.0) / stor.bwGbps).toFixed(1)}×.`);
       }
@@ -238,24 +235,18 @@
     if (state.vramGb === 0) {
       constraints.push(`No dedicated GPU VRAM: all matrix math runs on CPU + system RAM (expect slower prompt processing).`);
     }
-    if (!freeFitsUnopt) {
-      constraints.push(`Unoptimized Free mode (f16 KV) needs ~${freeReqUnoptGb.toFixed(1)} GB vs ${totalSafe.toFixed(1)} GB safe free — requires Pro RAM/KV optimization or a smaller model.`);
-    }
     if (state.ramGb <= 16) {
       constraints.push(`--mlock is forcefully disabled on ≤16 GB RAM machines so the OS stays responsive.`);
     }
     constraints.push(`Requires ~${diskReqGb.toFixed(1)} GB free disk (${weightGb.toFixed(1)} GB model + 2.0 GB OS buffer).`);
 
-    // What Basic (Free) vs Premium (Pro) actually do for this model + hardware
-    const basicSummary = freeFitsUnopt
-      ? `Runs natively on Free (no 9B cap!) using unoptimized f16 KV (~${freeReqUnoptGb.toFixed(1)} GB). No KV compression, MoE offloading, SSD streaming, Quant Lab, or local API.`
-      : `Download allowed, but blocked from running unoptimized (needs ~${freeReqUnoptGb.toFixed(1)} GB with f16 KV vs ${totalSafe.toFixed(1)} GB safe). Upgrade to Pro for RAM optimization.`;
-
-    const proSummary = !fitsInMemory
-      ? `Unlocks ${model.paramB}B SSD Layer Stream Mode (--no-warmup / .elzpack sharder), q4_0 KV compression, Quant Lab, Speculative Decoding, Prompt Cache, and OpenAI-compatible API.`
+    const basicSummary = !fitsInMemory
+      ? `Runs free via read-only SSD Layer Streaming (--no-warmup / .elzpack sharder, ~${peakStreamRamGb.toFixed(1)} GB peak RAM), q4_0 KV compression, and hard OS safety blocks.`
       : model.isMoe
-        ? `Unlocks ${model.paramB}B surgical MoE offloading (--n-cpu-moe / -ot), q8_0/q4_0 KV ladder, Quant Lab, Dual-GPU split, and local OpenAI API.`
-        : `Unlocks KV/RAM compression (q4_0 & q8_0/q4_0), mixed-precision Quant Lab, Speculative Decoding, Prompt Cache, Dual-GPU split, and local OpenAI API.`;
+        ? `Runs free with surgical MoE offloading (--n-cpu-moe / -ot), q8_0/q4_0 KV ladder, Quant Lab, Dual-GPU splitting, and local OpenAI API.`
+        : `Runs free with full KV/RAM compression (q4_0 & q8_0/q4_0), mixed-precision Quant Lab, Speculative Decoding, Prompt Cache, and local OpenAI API.`;
+
+    const proSummary = basicSummary;
 
     return {
       model,
@@ -365,21 +356,21 @@
         <td>${fastModelLabel}</td>
         <td>${fastRamLabel}</td>
         <td>${fastSpeed}</td>
-        <td><span class="tag tag-free">Free (F16, No Opt)</span> <span class="tag tag-pro">Pro (Opt)</span></td>
+        <td><span class="tag tag-free">Free (MIT)</span></td>
       </tr>
       <tr>
         <td><b>MoE / Quant Hybrid</b></td>
         <td>Up to ~${Math.min(405, inMemTotalMaxB)}B (Q4) / ~${Math.min(405, hybridMaxB)}B (IQ2–IQ3 + MoE)</td>
         <td>~${Math.min(totalSafe, Math.max(2.5, hybridMaxB * 0.25 + 1.7)).toFixed(1)} GB combined</td>
         <td>${hybridSpeed}</td>
-        <td><span class="tag tag-pro">Pro</span></td>
+        <td><span class="tag tag-free">Free (MIT)</span></td>
       </tr>
       <tr>
         <td><b>SSD Stream Mode (Ultra)</b></td>
         <td>70B–405B+ (demand-paged / <code>.elzpack</code>)</td>
         <td>~1.7–5.5 GB (only 2 layers resident)</td>
         <td>Slow (~${ssd141Sec.toFixed(1)}s/tok MoE 141B • ~${ssd70Sec.toFixed(0)}s/tok Dense 70B on ${stor.label})</td>
-        <td><span class="tag tag-pro">Pro</span></td>
+        <td><span class="tag tag-free">Free (MIT)</span></td>
       </tr>`;
 
     const headSpec = document.getElementById("calcSpecTitle");
@@ -417,7 +408,7 @@
         </div>
         <div class="diag-badges">
           <span class="tag ${ev.statusClass}">${ev.statusLabel}</span>
-          <span class="tag ${ev.proRequired ? "tag-pro" : "tag-free"}">${ev.proRequired ? "Pro Required" : "Works on Free"}</span>
+          <span class="tag tag-free">Free &amp; Unlocked</span>
         </div>
       </div>
 
@@ -452,16 +443,9 @@
         <code>llama-server -m ${ev.model.id}-${ev.quant.name}.gguf ${ev.flags.join(" ")}</code>
       </div>
 
-      <div class="diag-split">
-        <div class="plan-box plan-basic">
-          <div class="plan-box-head"><span class="tag tag-free">Elzaine Basic (Free)</span></div>
-          <p>${ev.basicSummary}</p>
-        </div>
-        <div class="plan-box plan-pro">
-          <div class="plan-box-head"><span class="tag tag-pro">Elzaine Premium (Pro)</span></div>
-          <p>${ev.proSummary}</p>
-          <a href="#pricing" class="link" style="display:inline-block;margin-top:8px;font-size:12px;">See full Basic vs Pro table →</a>
-        </div>
+      <div class="plan-box plan-basic" style="margin-top:12px;">
+        <div class="plan-box-head"><span class="tag tag-free">Included Free (MIT Open Source)</span></div>
+        <p>${ev.basicSummary}</p>
       </div>
 
       <div class="constraints-box">
@@ -488,7 +472,7 @@
         <td>${ev.fitsInMemory ? `${ev.requiredGb.toFixed(1)} GB` : `~${ev.peakStreamRamGb.toFixed(1)} GB`}<div class="cell-sub">${ev.fitsInMemory ? "in RAM/VRAM" : "SSD stream"}</div></td>
         <td>${ev.speedText}<div class="cell-sub">${formatDuration(ev.reply250Sec)} / 250 tok</div></td>
         <td><span class="tag ${ev.statusClass}">${ev.statusLabel}</span></td>
-        <td><span class="tag ${ev.proRequired ? "tag-pro" : "tag-free"}">${ev.proRequired ? "Pro" : "Free"}</span></td>`;
+        <td><span class="tag tag-free">Free</span></td>`;
       tbody.appendChild(tr);
     });
   }
@@ -517,7 +501,7 @@
     renderButtons("vramButtons", VRAM_OPTIONS, state.vramGb, (v) => (v === 0 ? "0 GB (CPU)" : `${v} GB`), (v) => (state.vramGb = v));
     renderButtons("storageButtons", Object.keys(STORAGE_PROFILES), state.storage, (k) => STORAGE_PROFILES[k].label.replace(" SSD", ""), (k) => (state.storage = k));
     renderButtons("ctxButtons", CTX_OPTIONS, state.ctx, (v) => `${v / 1024}K`, (v) => (state.ctx = v));
-    renderButtons("kvButtons", KV_OPTIONS, state.kv, (k) => (k === "q4_0" ? "q4_0 (Pro)" : k), (k) => (state.kv = k));
+    renderButtons("kvButtons", KV_OPTIONS, state.kv, (k) => k, (k) => (state.kv = k));
 
     const safeVram = Math.max(0, state.vramGb - VRAM_HEADROOM_GB);
     const safeRam = Math.max(0, state.ramGb - RAM_HEADROOM_GB);

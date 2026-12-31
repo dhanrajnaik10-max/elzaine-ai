@@ -14,9 +14,6 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives import serialization
-
 from core.compatibility import (
     BYTES_PER_GB,
     COMPUTE_BUFFER_GB,
@@ -28,10 +25,6 @@ from core.engine import ElzaineInferenceEngine
 from core.gguf_meta import read_gguf_metadata, verify_gguf_magic
 from core.licensing import ElzaineLicenseManager
 from core.ws_telemetry import WebSocketTelemetryServer
-
-
-def _b64url(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).decode("ascii").rstrip("=")
 
 
 def _write_minimal_gguf(path: Path, arch: str = "qwen2moe", layers: int = 48, experts: int = 128) -> None:
@@ -133,32 +126,26 @@ class TestElzaineV004(unittest.TestCase):
         self.assertTrue(meta["is_moe"])
         self.assertTrue(verify_gguf_magic(gpath, min_bytes=64))
 
-    def test_ed25519_offline_license_and_gating(self) -> None:
-        priv = Ed25519PrivateKey.generate()
-        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
-
-        # Free by default
-        self.assertFalse(mgr.is_pro())
-        self.assertFalse(mgr.has_feature("quantization_lab"))
-        self.assertTrue(mgr.has_feature("models_up_to_9b"))
-
-        # Issue valid lifetime Pro key
-        payload = {"tier": "pro", "email": "buyer@example.com", "expires_at": None}
-        pb = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        sig = priv.sign(pb)
-        key = f"ELZ1.{_b64url(pb)}.{_b64url(sig)}"
-
-        res = mgr.activate_license_key(key)
-        self.assertTrue(res["success"], res)
+    def test_open_source_all_features_unlocked(self) -> None:
+        mgr = ElzaineLicenseManager(self.db)
         self.assertTrue(mgr.is_pro())
-        self.assertTrue(mgr.has_feature("large_models_20b_50b"))
-        self.assertTrue(mgr.has_feature("openai_api_server"))
-
-        # Tampered key must fail
-        bad_key = key[:-2] + ("AA" if key[-2:] != "AA" else "BB")
-        bad_res = mgr.activate_license_key(bad_key)
-        self.assertFalse(bad_res["success"])
+        status = mgr.get_status()
+        self.assertEqual(status["tier"], "free_open")
+        self.assertEqual(status["activation_mode"], "open_source")
+        for feat in (
+            "models_up_to_9b",
+            "large_models_20b_50b",
+            "quantization_lab",
+            "ssd_layer_streaming",
+            "openai_api_server",
+            "kv_cache_q4_0",
+            "speculative_decoding",
+            "prompt_disk_caching",
+            "dual_gpu_split",
+        ):
+            self.assertTrue(mgr.has_feature(feat), f"Expected feature unlocked free: {feat}")
+            self.assertTrue(status["features"][feat])
+        self.assertTrue(mgr.activate_license_key("anything")["success"])
 
     def test_websocket_1hz_telemetry_server(self) -> None:
         ws = WebSocketTelemetryServer(snapshot_fn=lambda: {"cpu_percent": 12.3, "ok": True}, port=0, interval_sec=0.5)
@@ -186,13 +173,13 @@ class TestElzaineV004(unittest.TestCase):
         finally:
             ws.stop()
 
-    def test_engine_blocks_pro_features_on_free_tier(self) -> None:
+    def test_engine_all_features_unlocked_free(self) -> None:
         from unittest.mock import patch
 
         mgr = ElzaineLicenseManager(self.db)
         eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
         try:
-            # Free users CAN download any model, with unoptimized RAM warning if it won't fit natively
+            # Anyone can download any model (with honest hardware/50B tier warnings when applicable)
             with patch.object(eng, "_download_worker", return_value=None):
                 dl_res = eng.start_download(
                     "Qwen2.5-32B-Instruct-Q4_K_M.gguf",
@@ -207,22 +194,22 @@ class TestElzaineV004(unittest.TestCase):
                     },
                 )
             self.assertTrue(dl_res["success"], dl_res)
-            self.assertTrue(dl_res.get("warnings"))
-            self.assertIn("Pro", dl_res["warnings"][0])
+            self.assertFalse(dl_res.get("pro_required", False))
 
+            # OpenAI API server and layer sharder are NOT gated by licensing
             api_res = eng.toggle_openai_api_server(True, port=18899)
-            self.assertFalse(api_res["success"])
-            self.assertTrue(api_res.get("pro_required"))
+            self.assertFalse(api_res.get("pro_required", False))
+            eng.toggle_openai_api_server(False)
             shard_res = eng.shard_model_to_layers("/tmp/nonexistent.gguf")
             self.assertFalse(shard_res["success"])
-            self.assertTrue(shard_res.get("pro_required"))
+            self.assertFalse(shard_res.get("pro_required", False))
             gen_res = eng.generate_response("Hello")
             self.assertFalse(gen_res["success"])
             self.assertTrue(gen_res.get("no_model_loaded"))
         finally:
             eng.shutdown()
 
-    def test_free_runs_50b_natively_on_big_pc_without_ram_opt(self) -> None:
+    def test_header_param_count_and_50b_tier_warning(self) -> None:
         from unittest.mock import patch
         from core.gguf_meta import count_gguf_parameters
 
@@ -247,43 +234,24 @@ class TestElzaineV004(unittest.TestCase):
         self.assertEqual(counted["source"], "gguf_header")
         self.assertAlmostEqual(counted["param_b"], 50.0, places=2)
 
-        priv = Ed25519PrivateKey.generate()
-        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
+        mgr = ElzaineLicenseManager(self.db)
         eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
-        big_pc_pf = {"fits": True, "deficit_gb": 0.0, "status": "Compatible", "message": "Fits natively."}
-        small_pc_pf = {"fits": False, "deficit_gb": 12.0, "status": "Needs Pro RAM Opt", "message": "Too big unoptimized."}
-        ok_dc = {"alert_level": "compatible", "fits_free_unoptimized": True, "summary": "OK"}
+        small_pc_pf = {"fits": False, "deficit_gb": 12.0, "status": "Needs Optimization", "message": "Too big unoptimized."}
         tight_dc = {"alert_level": "needs_compression", "fits_free_unoptimized": False, "summary": "Needs compression."}
         try:
             with patch("core.engine.MODELS_DIR", self.tmp_path), patch("core.engine._find_binary", return_value=None):
-                # 1. Big PC on Free: 50B RUNS NATIVELY (no 9B block!) with ZERO Pro RAM optimization
-                with (
-                    patch.object(ElzaineCompatibilityEngine, "preflight_check", return_value=big_pc_pf),
-                    patch.object(ElzaineCompatibilityEngine, "assess_device_capability", return_value=ok_dc),
-                ):
-                    big_free = eng.load_model("chat.gguf", kv_cache_type="q4_0")
-                    self.assertFalse(big_free.get("pro_required", False))
-                    self.assertFalse(big_free.get("blocked_by_capacity", False))
-                    self.assertTrue(big_free.get("missing_runtime"))  # passed policy gates!
-                    self.assertTrue(big_free["free_unoptimized"])
-                    self.assertEqual(big_free["offload"]["kv_cache_type"], "f16")
-                    self.assertNotIn("--n-cpu-moe", big_free["offload"]["flags"])
-                    self.assertNotIn("-ot", big_free["offload"]["flags"])
-                    self.assertNotIn("--slot-save-path", big_free["offload"]["flags"])
-                    self.assertNotIn("--model-draft", big_free["offload"]["flags"])
-
-                # 2. Small PC on Free: 50B BLOCKED because it requires RAM optimization
+                # 1. Free open-source build runs 50B with full RAM optimizations unlocked (no paywall!)
                 with (
                     patch.object(ElzaineCompatibilityEngine, "preflight_check", return_value=small_pc_pf),
                     patch.object(ElzaineCompatibilityEngine, "assess_device_capability", return_value=tight_dc),
                 ):
-                    small_free = eng.load_model("chat.gguf")
-                    self.assertFalse(small_free["success"])
-                    self.assertTrue(small_free.get("blocked_by_capacity"))
-                    self.assertTrue(small_free.get("needs_pro_ram_opt"))
+                    res50 = eng.load_model("chat.gguf", kv_cache_type="q4_0")
+                    self.assertFalse(res50.get("pro_required", False))
+                    self.assertFalse(res50.get("blocked_by_capacity", False))
+                    self.assertTrue(res50.get("missing_runtime"))
+                    self.assertFalse(res50["free_unoptimized"])
 
-                # 3. Pro on >50B: NEVER blocked, emits warning & critical risk metadata
+                # 2. >50B is allowed when safe, with explicit critical risk warning
                 hdr51 = bytearray(b"GGUF")
                 hdr51.extend(struct.pack("<IQQ", 3, 1, 1))
                 hdr51.extend(_s("general.architecture"))
@@ -295,19 +263,17 @@ class TestElzaineV004(unittest.TestCase):
                 hdr51.extend(b"\x00" * 128)
                 (self.tmp_path / "friendly.gguf").write_bytes(bytes(hdr51))
 
-                pb = json.dumps({"tier": "pro", "email": "pro@test.dev", "expires_at": None}, separators=(",", ":"), sort_keys=True).encode("utf-8")
-                mgr.activate_license_key(f"ELZ1.{_b64url(pb)}.{_b64url(priv.sign(pb))}")
                 with (
                     patch.object(ElzaineCompatibilityEngine, "preflight_check", return_value=small_pc_pf),
                     patch.object(ElzaineCompatibilityEngine, "assess_device_capability", return_value=tight_dc),
                 ):
-                    pro_res = eng.load_model("friendly.gguf")
-                    self.assertFalse(pro_res.get("blocked_by_capacity", False))
-                    self.assertTrue(pro_res.get("missing_runtime"))
-                    self.assertTrue(pro_res.get("exceeds_pro_recommended"))
-                    self.assertEqual(pro_res["risk_level"], "critical")
-                    self.assertTrue(pro_res["confirm_recommended"])
-                    self.assertTrue(any("50B" in w for w in pro_res.get("warnings", [])))
+                    res51 = eng.load_model("friendly.gguf")
+                    self.assertFalse(res51.get("blocked_by_capacity", False))
+                    self.assertTrue(res51.get("missing_runtime"))
+                    self.assertTrue(res51.get("exceeds_pro_recommended"))
+                    self.assertEqual(res51["risk_level"], "critical")
+                    self.assertTrue(res51["confirm_recommended"])
+                    self.assertTrue(any("50B" in w for w in res51.get("warnings", [])))
         finally:
             eng.shutdown()
 
@@ -684,11 +650,7 @@ class TestElzaineV004(unittest.TestCase):
         self.assertTrue(s_disk["blocked"])
         self.assertEqual(s_disk["block_reason"], "critical_low_disk")
 
-        priv = Ed25519PrivateKey.generate()
-        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
-        pb = json.dumps({"tier": "pro", "email": "pro@test.dev", "expires_at": None}, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        mgr.activate_license_key(f"ELZ1.{_b64url(pb)}.{_b64url(priv.sign(pb))}")
+        mgr = ElzaineLicenseManager(self.db)
         eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
         gpath = self.tmp_path / "huge-70b.gguf"
         _write_minimal_gguf(gpath, arch="llama", layers=80, experts=0)

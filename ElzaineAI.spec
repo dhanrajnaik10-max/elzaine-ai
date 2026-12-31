@@ -34,7 +34,6 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=[
-        "cryptography.hazmat.primitives.asymmetric.ed25519",
         "sqlite3",
         "webview",
     ],

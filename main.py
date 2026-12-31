@@ -3,7 +3,7 @@ Elzaine AI v0.0.4 — Native Desktop Entry Point
 =================================================
 Lightweight pywebview shell (<150-200 MB idle RAM) backed by SQLite,
 1 Hz WebSocket telemetry, managed llama-server lifecycle, smart HF
-?blobs=true quant routing, Quantization Lab, and Ed25519/Lemon Squeezy licensing.
+?blobs=true quant routing, Quantization Lab, and hard OS/hardware safety guards.
 """
 
 import atexit
