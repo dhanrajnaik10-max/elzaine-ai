@@ -39,4 +39,4 @@ Prompts, chat history (`data/elzaine.db`), and local inference stay on your devi
 
 ## 8. Governing Law & Contact
 - **Publisher / Contact:** Elzaine AI — `elzaineai@gmail.com`
-- **Governing Law:** Laws of India; courts of `[REPLACE WITH YOUR CITY, STATE, INDIA]` (without depriving consumers of mandatory local protections where applicable).
+- **Governing Law:** Laws of India; courts of Bengaluru, Karnataka, India (without depriving consumers of mandatory local protections where applicable).
