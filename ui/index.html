@@ -206,6 +206,9 @@
       </div>
       <div class="model-card-sub" id="quantSafetyNotice">
         Compress local Safetensors or FP16 GGUF models with memory-capped <code>llama-quantize --max-buffer-size 2048</code>.
+        For <code>IQ2</code>/<code>IQ3</code> targets, Elzaine auto-applies mixed-precision <code>--tensor-type</code> protection
+        (<code>token_embd</code>, <code>output</code>, <code>attn_v</code> at <code>Q6_K</code>; MoE <code>ffn_gate_inp</code> at <code>Q8_0</code>)
+        and uses the built-in <code>calibration_sample.txt</code> corpus when <code>llama-imatrix</code> is installed.
         Intermediate FP16 files are auto-deleted after compression.
       </div>
       <div class="field-row">
@@ -232,7 +235,7 @@
       <div class="field-grid">
         <div class="field-row">
           <label>Optional imatrix.dat Path</label>
-          <input type="text" id="qImatrixPath" placeholder="Leave blank if none" />
+          <input type="text" id="qImatrixPath" placeholder="Blank = built-in corpus if llama-imatrix present" />
         </div>
         <div class="field-row">
           <label>Optional Target Size (MB)</label>

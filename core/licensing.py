@@ -46,11 +46,15 @@ DEFAULT_ED25519_PUBKEY_B64 = os.environ.get(
 # Lemon Squeezy public activation endpoint (free tier, no API key required for /activate)
 LEMON_SQUEEZY_ACTIVATE_URL = "https://api.lemonsqueezy.com/v1/licenses/activate"
 FREE_MAX_PARAM_B = 9.5
+PRO_RECOMMENDED_MAX_PARAM_B = 50.0
 
 PRO_FEATURES = {
     "large_models_20b_50b",
     "moe_offloading",
     "quantization_lab",
+    "mixed_precision_quant",
+    "ssd_layer_streaming",
+    "speculative_decoding",
     "dual_gpu_split",
     "kv_cache_q4_0",
     "openai_api_server",
@@ -58,6 +62,7 @@ PRO_FEATURES = {
 
 FREE_FEATURES = {
     "models_up_to_9b",
+    "download_any_model",
     "hardware_telemetry_ws",
     "hf_browser_resumable_dl",
     "standard_chat",

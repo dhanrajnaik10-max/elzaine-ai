@@ -598,10 +598,17 @@ class ElzaineCompatibilityEngine:
         head_dim: int,
         ctx_size: int,
         kv_cache_type: str = "q8_0",
+        kv_cache_type_v: Optional[str] = None,
     ) -> int:
-        """KV_Cache_Bytes = num_layers * 2 * num_kv_heads * head_dim * bytes_per_elem * ctx_size."""
-        bpe = KV_BYTES_PER_ELEM.get(kv_cache_type.lower(), KV_BYTES_PER_ELEM["q8_0"])
-        return int(math.ceil(num_layers * 2 * num_kv_heads * head_dim * bpe * ctx_size))
+        """
+        Calculates exact KV cache bytes supporting asymmetric K/V types:
+          K_bytes = num_layers * num_kv_heads * head_dim * bpe_k * ctx_size
+          V_bytes = num_layers * num_kv_heads * head_dim * bpe_v * ctx_size
+        """
+        bpe_k = KV_BYTES_PER_ELEM.get(kv_cache_type.lower(), KV_BYTES_PER_ELEM["q8_0"])
+        v_key = (kv_cache_type_v or kv_cache_type).lower()
+        bpe_v = KV_BYTES_PER_ELEM.get(v_key, bpe_k)
+        return int(math.ceil(num_layers * num_kv_heads * head_dim * (bpe_k + bpe_v) * ctx_size))
 
     @classmethod
     def calculate_kv_cache_gb(
@@ -609,11 +616,77 @@ class ElzaineCompatibilityEngine:
         spec: ModelArchSpec,
         ctx_size: int = 4096,
         kv_cache_type: str = "q8_0",
+        kv_cache_type_v: Optional[str] = None,
     ) -> float:
         raw = cls.calculate_kv_cache_bytes(
-            spec.num_layers, spec.num_kv_heads, spec.head_dim, ctx_size, kv_cache_type
+            spec.num_layers,
+            spec.num_kv_heads,
+            spec.head_dim,
+            ctx_size,
+            kv_cache_type,
+            kv_cache_type_v=kv_cache_type_v,
         )
         return round(raw / BYTES_PER_GB, 3)
+
+    @staticmethod
+    def detect_physical_cores() -> int:
+        """Detects physical CPU cores (skips hyperthread siblings) for smoother hybrid MoE inference."""
+        if psutil is not None:
+            try:
+                phys = psutil.cpu_count(logical=False)
+                if phys and phys > 0:
+                    return int(phys)
+            except Exception:
+                pass
+        # Linux /sys fallback counting unique (physical_package_id, core_id) pairs
+        cpu_root = Path("/sys/devices/system/cpu")
+        if cpu_root.is_dir():
+            pairs = set()
+            for entry in cpu_root.glob("cpu[0-9]*/topology"):
+                try:
+                    pkg = (entry / "physical_package_id").read_text(encoding="utf-8").strip()
+                    cid = (entry / "core_id").read_text(encoding="utf-8").strip()
+                    pairs.add((pkg, cid))
+                except OSError:
+                    continue
+            if pairs:
+                return len(pairs)
+        logical = os.cpu_count() or 4
+        return max(1, logical // 2 if logical >= 4 else logical)
+
+    @staticmethod
+    def get_mixed_precision_flags(target_quant: str, is_moe: bool = False) -> List[str]:
+        """
+        Dynamic mixed-precision `--tensor-type` recipes for llama-quantize:
+        preserves sensitive attention/embedding/output/router tensors at Q6_K/Q8_0
+        while crushing giant MLP/routed-expert matrices to IQ2/IQ3.
+        """
+        q = target_quant.upper()
+        if q not in ("IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M"):
+            return []
+        flags = [
+            "--tensor-type", "token_embd.weight=Q6_K",
+            "--tensor-type", "output.weight=Q6_K",
+            "--tensor-type", "attn_v=Q6_K",
+        ]
+        if is_moe:
+            flags.extend(["--tensor-type", "ffn_gate_inp=Q8_0"])
+        return flags
+
+    @staticmethod
+    def suggest_draft_model(target_model_name: str) -> Optional[Dict[str, str]]:
+        """Maps heavy models to tiny same-family draft models for speculative decoding (~1.8-3x speedup)."""
+        low = target_model_name.lower()
+        if "qwen3" in low and not any(s in low for s in ("0.6b", "1.7b", "4b")):
+            return {"family": "qwen3", "match_tokens": "qwen3-0.6b,qwen3-1.7b", "repo_id": "unsloth/Qwen3-0.6B-GGUF"}
+        if "qwen2.5-coder" in low and not any(s in low for s in ("0.5b", "1.5b")):
+            return {"family": "qwen2.5-coder", "match_tokens": "qwen2.5-coder-0.5b,qwen2.5-coder-1.5b", "repo_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF"}
+        if "qwen2.5" in low and not any(s in low for s in ("0.5b", "1.5b")):
+            return {"family": "qwen2.5", "match_tokens": "qwen2.5-0.5b,qwen2.5-1.5b", "repo_id": "Qwen/Qwen2.5-0.5B-Instruct-GGUF"}
+        if "llama-3" in low or "llama3" in low:
+            if not any(s in low for s in ("1b", "3b")):
+                return {"family": "llama-3", "match_tokens": "llama-3.2-1b,llama-3.2-3b", "repo_id": "bartowski/Llama-3.2-1B-Instruct-GGUF"}
+        return None
 
     @classmethod
     def get_memory_budget(cls) -> Dict[str, Any]:
@@ -679,17 +752,18 @@ class ElzaineCompatibilityEngine:
 
         if candidate_quants:
             # Filter exact HF GGUF candidates that fit budget first
-            def _rank(item: Dict[str, Any]) -> Tuple[int, int, float]:
+            def _rank(item: Dict[str, Any]) -> Tuple[int, int, int, float]:
                 q = str(item.get("quant", "")).upper()
                 name = str(item.get("filename", "")).lower()
-                is_imatrix = 1 if ("iq" in q.lower() or "imatrix" in name or "dynamic" in name or "-ud-" in name) else 0
+                is_ud = 1 if ("-ud-" in name or "ud_" in name or "dynamic" in name) else 0
+                is_imatrix = 1 if ("iq" in q.lower() or "imatrix" in name or is_ud) else 0
                 try:
                     pri = QUANT_PRIORITY.index(q)
                 except ValueError:
                     pri = 99
-                # Prefer imatrix below 4-bit
+                # Prefer Unsloth/Dynamic UD-* quants first, then imatrix below 4-bit
                 imatrix_boost = 1 if (prefer_imatrix and ("3" in q or "2" in q) and is_imatrix) else 0
-                return (-imatrix_boost, pri, -float(item.get("size_gb", 0.0)))
+                return (-is_ud, -imatrix_boost, pri, -float(item.get("size_gb", 0.0)))
 
             fitting = [c for c in candidate_quants if float(c.get("size_gb", 999)) <= available_budget_gb]
             if fitting:
@@ -744,43 +818,65 @@ class ElzaineCompatibilityEngine:
         spec: ModelArchSpec,
         ctx_size: int = 4096,
         kv_cache_type: str = "q8_0",
+        kv_cache_type_v: Optional[str] = None,
         dual_gpu_split: bool = False,
         tensor_split: str = "",
         override_safe_vram_gb: Optional[float] = None,
         override_total_ram_gb: Optional[float] = None,
         streaming_mode: bool = False,
+        surgical_moe: bool = False,
+        draft_model_path: str = "",
+        slot_cache_dir: str = "",
+        gpu_layer_penalty: int = 0,
     ) -> Dict[str, Any]:
-        """Generates exact optimal llama-server CLI flags for Dense, MoE, and SSD-Streamed models."""
+        """Generates optimal llama-server flags for Dense, MoE, Asymmetric KV, Speculative & SSD-Streamed models."""
         budget = cls.get_memory_budget()
         safe_vram = budget["safe_vram_gb"] if override_safe_vram_gb is None else max(0.0, override_safe_vram_gb)
         total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, override_total_ram_gb)
 
         eff_ctx = min(int(ctx_size), 2048) if streaming_mode else int(ctx_size)
-        kv_type = "q4_0" if streaming_mode else (kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0")
-        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_type)
+        if streaming_mode:
+            kv_k, kv_v = "q4_0", "q4_0"
+        else:
+            kv_k = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
+            kv_v = (kv_cache_type_v or kv_k).lower()
+            if kv_v not in KV_BYTES_PER_ELEM:
+                kv_v = kv_k
 
-        # Auto step-down KV cache q8_0 -> q4_0 on tight VRAM
-        if safe_vram > 0 and kv_type == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.0:
-            kv_type = "q4_0"
-            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_type)
+        kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
 
+        # Asymmetric KV auto-ladder: f16/f16 -> q8_0/q8_0 -> q8_0/q4_0 -> q4_0/q4_0
+        if safe_vram > 0 and kv_k == "q8_0" and kv_v == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.5:
+            kv_v = "q4_0"
+            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+        if safe_vram > 0 and kv_k == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 0.75:
+            kv_k = "q4_0"
+            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+
+        phys_cores = cls.detect_physical_cores()
         flags: List[str] = [
             "--flash-attn", "on",
-            "--cache-type-k", kv_type,
-            "--cache-type-v", kv_type,
+            "--cache-type-k", kv_k,
+            "--cache-type-v", kv_v,
             "--ctx-size", str(eff_ctx),
+            "--threads", str(phys_cores),
             "--mmap",
         ]
         if streaming_mode:
             # Demand-page layers from SSD without pre-faulting entire model into RAM
             flags.extend(["--batch-size", "128", "--ubatch-size", "64", "--no-warmup"])
+        if slot_cache_dir:
+            flags.extend(["--slot-save-path", slot_cache_dir])
+
+        # Reserve small VRAM margin if speculative draft model is attached
+        draft_reserve_gb = 0.7 if draft_model_path else 0.0
         # NEVER pass --mlock on 16 GB RAM machines
         allow_mlock = (total_ram > 20.0) and (not streaming_mode)
         if not allow_mlock and "--mlock" in flags:
             flags.remove("--mlock")
 
         per_layer_gb = spec.weight_gb / max(spec.num_layers, 1)
-        available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB)
+        available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB - draft_reserve_gb)
 
         if spec.is_moe:
             # MoE offloading: keep attention, shared layers & KV cache on GPU; offload routed experts to RAM
@@ -789,17 +885,24 @@ class ElzaineCompatibilityEngine:
             expert_per_layer_gb = expert_pool_gb / max(spec.num_layers, 1)
             vram_for_experts = max(0.0, available_for_weights_vram - attn_est_gb)
             gpu_expert_layers = min(spec.num_layers, max(0, int(math.floor(vram_for_experts / max(expert_per_layer_gb, 0.001)))))
-            n_cpu_moe = max(0, spec.num_layers - gpu_expert_layers)
+            n_cpu_moe = max(0, spec.num_layers - gpu_expert_layers + max(0, gpu_layer_penalty))
+            n_cpu_moe = min(spec.num_layers, n_cpu_moe)
             if safe_vram <= 0.1:
                 flags.extend(["-ngl", "0"])
                 offload_mode = "cpu_only_moe"
+                alt_tensor_override = ""
+            elif surgical_moe and n_cpu_moe == spec.num_layers:
+                # Surgical regex pinning: attention/norms/routers/shared experts stay in GPU VRAM
+                flags.extend(["-ngl", "99", "-ot", r"blk\.\d+\.ffn_(up|down|gate)_exps=CPU"])
+                offload_mode = "moe_surgical"
+                alt_tensor_override = r'-ot "blk\.\d+\.ffn_(up|down|gate)_exps=CPU"'
             else:
                 flags.extend(["-ngl", "99"])
                 if n_cpu_moe > 0:
                     flags.extend(["--n-cpu-moe", str(n_cpu_moe)])
                 offload_mode = "moe_hybrid"
+                alt_tensor_override = r'-ot "blk\.\d+\.ffn_(up|down|gate)_exps=CPU"' if n_cpu_moe == spec.num_layers else ""
             n_gpu_layers = 99 if safe_vram > 0.1 else 0
-            alt_tensor_override = '-ot ".ffn_.*_exps.=CPU"' if n_cpu_moe == spec.num_layers and safe_vram > 0.1 else ""
         else:
             # Dense offloading: floor((Safe_VRAM - KV_Cache_GB - Compute_Buffer) / (Weight_GB / total_layers))
             if safe_vram <= 0.1 or available_for_weights_vram <= 0:
@@ -807,11 +910,14 @@ class ElzaineCompatibilityEngine:
                 offload_mode = "cpu_only"
             else:
                 raw_layers = int(math.floor(available_for_weights_vram / max(per_layer_gb, 0.001)))
-                n_gpu_layers = max(0, min(spec.num_layers, raw_layers))
+                n_gpu_layers = max(0, min(spec.num_layers, raw_layers - max(0, gpu_layer_penalty)))
                 offload_mode = "full_gpu" if n_gpu_layers >= spec.num_layers else "dense_hybrid"
             flags.extend(["-ngl", str(n_gpu_layers)])
             n_cpu_moe = 0
             alt_tensor_override = ""
+
+        if draft_model_path:
+            flags.extend(["--model-draft", draft_model_path, "--draft-max", "6"])
 
         if dual_gpu_split and tensor_split.strip():
             flags.extend(["--split-mode", "layer", "--tensor-split", tensor_split.strip()])
@@ -823,9 +929,13 @@ class ElzaineCompatibilityEngine:
             "n_gpu_layers": n_gpu_layers,
             "n_cpu_moe": n_cpu_moe,
             "alt_override_flag": alt_tensor_override,
-            "kv_cache_type": kv_type,
+            "kv_cache_type": kv_k if kv_k == kv_v else f"{kv_k}/{kv_v}",
+            "kv_cache_type_k": kv_k,
+            "kv_cache_type_v": kv_v,
             "kv_cache_gb": kv_gb,
             "ctx_size": eff_ctx,
+            "threads": phys_cores,
+            "draft_model_path": draft_model_path,
             "mmap": True,
             "mlock": False,
         }

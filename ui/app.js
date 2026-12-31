@@ -110,7 +110,7 @@
     }
     $("licenseStatusDetail").innerHTML = state.license.is_pro
       ? `<b>Active:</b> ${state.license.tier_label}<br>Mode: ${state.license.activation_mode}<br>Key: <code>${state.license.key_masked}</code>`
-      : `Free tier runs models up to <b>9B</b> offline forever. Upgrade once (<b>$15 Global</b> / <b>₹799 India UPI</b>) to unlock 20B–50B Dense/MoE offloading, Quantization Lab, Dual-GPU splitting, <code>q4_0</code> KV cache, and the local OpenAI-compatible API server.`;
+      : `Free tier lets you <b>download any model</b> and run models up to <b>9B</b> that fit your device offline forever. Upgrade once (<b>$15 Global</b> / <b>₹799 India UPI</b>) to run 20B–50B+ Dense/MoE models with warnings instead of blocks, unlock mixed-precision Quant Lab, SSD layer streaming, Dual-GPU splitting, <code>q4_0</code> KV cache, speculative decoding, and the local OpenAI-compatible API server.`;
   }
 
   function appendMessage(role, text) {
@@ -148,10 +148,10 @@
       item.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.title || m.name}</strong>
-          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.pro_locked ? '<span class="badge badge-pro">Pro</span>' : ""}
+          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.run_locked || m.pro_locked ? '<span class="badge badge-pro">Pro to run</span>' : m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B</span>' : ""}
         </div>
         <div class="meta">
-          <span>${m.quant} • ${m.size_gb} GB${m.is_moe ? " • MoE" : ""}</span>
+          <span>${m.quant} • ${m.size_gb} GB${m.param_b ? ` • ${Number(m.param_b).toFixed(1)}B` : ""}${m.is_moe ? " • MoE" : ""}</span>
           <span>${m.status}</span>
         </div>`;
       item.onclick = () => {
@@ -210,13 +210,15 @@
               : m.compatibility === "Tight Fit"
                 ? "badge-warn"
                 : "badge-err";
-      const dlBtnLabel = m.pro_locked
-        ? "Unlock Pro"
-        : m.alert_level === "unsupported"
-          ? "⚠ Too Large"
-          : m.alert_level === "disk_streaming"
-            ? "Download (SSD Stream)"
-            : "Download";
+      const runLocked = Boolean(m.run_locked || m.pro_locked);
+      const dlBtnLabel =
+        m.alert_level === "unsupported"
+          ? "⚠ Low Disk"
+          : runLocked
+            ? "Download (Pro to run)"
+            : m.alert_level === "disk_streaming"
+              ? "Download (SSD Stream)"
+              : "Download";
 
       const card = document.createElement("div");
       card.className = "model-card";
@@ -232,7 +234,8 @@
         <div class="model-card-tags">
           <span class="badge badge-free">${m.quant || "Q4_K_M"} • ${m.size_gb} GB</span>
           ${m.is_moe ? '<span class="badge badge-moe">MoE</span>' : ""}
-          ${m.pro_required ? '<span class="badge badge-pro">Pro 20B–50B</span>' : ""}
+          ${m.pro_required ? '<span class="badge badge-pro">Pro to run</span>' : ""}
+          ${m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B Tier</span>' : ""}
         </div>
         <div class="model-card-sub" style="${m.alert_level === "unsupported" ? "color:#fca5a5;" : ""}">${m.compat_msg || ""}</div>
         ${dl ? `
@@ -241,7 +244,7 @@
         ` : ""}
         <div class="model-card-actions">
           ${m.downloaded
-            ? `<button class="btn btn-primary btn-sm" data-act="load">Load</button>`
+            ? `<button class="btn btn-primary btn-sm" data-act="load">${runLocked ? "Load (Pro Required)" : "Load"}</button>`
             : dl && dl.status === "downloading"
               ? `<button class="btn btn-sm" data-act="pause">Pause</button>`
               : dl && dl.status === "paused"
@@ -254,17 +257,15 @@
         btn.onclick = async () => {
           const act = btn.dataset.act;
           if (act === "download") {
-            if (m.pro_locked) {
-              openModal("licenseModal");
-              return;
-            }
             const res = await api("install_catalog_model", m.name, m.title, m.size_gb, m.repo_id, "", false);
             if (res.device_alert) {
               openDeviceAlertModal(res);
               return;
             }
-            showToast(res.message || "Download started.");
-            if (res.pro_required) openModal("licenseModal");
+            if (res.warnings && res.warnings.length) {
+              appendMessage("system", `⚠ Download note (${m.title}): ${res.warnings.join(" | ")}`);
+            }
+            showToast(res.message || "Download started.", res.warnings && res.warnings.length ? 4800 : 3200);
           } else if (act === "pause") {
             await api("pause_model_download", m.name);
           } else if (act === "resume") {
@@ -298,9 +299,11 @@
   function openModal(id) { $(id).classList.add("open"); }
   function closeModal(id) { $(id).classList.remove("open"); }
 
-  function renderPreflightModal(filename, pf) {
+  function renderPreflightModal(filename, pf, opts = {}) {
     state.lastPreflightFile = filename;
     state.lastPreflightPlan = pf.auto_compress_plan || null;
+    const isPro = Boolean(state.license.is_pro);
+    const blockedByCapacity = Boolean(opts.blockedByCapacity);
     const procs = (pf.top_processes || [])
       .map((p) => `<tr><td>${p.pid}</td><td>${p.name}</td><td>${p.ram_mb} MB</td></tr>`)
       .join("");
@@ -310,6 +313,12 @@
         <span class="badge ${pf.fits ? "badge-ok" : "badge-err"}">${pf.status}</span>
         <p style="margin-top:6px;color:var(--text-muted);">${pf.message}</p>
       </div>
+      ${blockedByCapacity ? `
+        <div class="msg system" style="margin-top:10px;border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.12);color:#fecaca;">
+          <b>Blocked on Free Tier:</b> This model exceeds your current system capacity. Close heavy apps below or
+          upgrade to Pro for compression, MoE offloading, and SSD layer streaming.
+          <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" id="btnPreflightUpgrade">Upgrade to Pro</button></div>
+        </div>` : ""}
       <div class="field-grid" style="margin-top:10px;font-size:12px;">
         <div>Weights: <b>${pf.weight_gb} GB</b><br>KV Cache (${pf.offload.kv_cache_type}): <b>${pf.kv_cache_gb} GB</b></div>
         <div>Safe VRAM: <b>${pf.budget.safe_vram_gb} GB</b><br>Safe RAM: <b>${pf.budget.safe_ram_gb} GB</b></div>
@@ -320,7 +329,7 @@
       </div>
       ${pf.device_check && pf.device_check.can_stream_from_ssd && !pf.fits ? `
         <div class="msg system" style="margin-top:10px;border-color:rgba(168,85,247,0.45);background:rgba(168,85,247,0.12);color:#e9d5ff;">
-          <b>SSD Layer Streaming Available:</b> Only ~2 layers kept in RAM at once
+          <b>SSD Layer Streaming Available (Pro):</b> Only ~2 layers kept in RAM at once
           (Peak RAM ~<b>${pf.device_check.peak_streaming_ram_gb} GB</b>, honest wait time ~<b>${pf.device_check.estimated_sec_per_token}s/token</b> on NVMe Gen3).
         </div>` : ""}
       ${pf.fp16_conversion_locked ? `<div class="msg system" style="margin-top:10px;">${pf.fp16_lock_message}</div>` : ""}
@@ -330,9 +339,16 @@
           <table class="proc-table"><thead><tr><th>PID</th><th>Process</th><th>RAM</th></tr></thead><tbody>${procs}</tbody></table>
         </div>` : ""}`;
 
+    const upgBtn = $("btnPreflightUpgrade");
+    if (upgBtn) {
+      upgBtn.onclick = () => {
+        closeModal("preflightModal");
+        openModal("licenseModal");
+      };
+    }
     $("btnAutoCompress").style.display = !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
-    $("btnStreamFromSsd").style.display = filename && !pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd) ? "inline-block" : "none";
-    $("btnForceLoad").style.display = filename ? "inline-block" : "none";
+    $("btnStreamFromSsd").style.display = isPro && filename && !pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd) ? "inline-block" : "none";
+    $("btnForceLoad").style.display = isPro && filename ? "inline-block" : "none";
     openModal("preflightModal");
   }
 
@@ -354,15 +370,21 @@
       Boolean(opts.streaming_mode)
     );
     if (res.pro_required) {
-      showToast(res.message);
+      showToast(res.message, 4500);
       openModal("licenseModal");
       return;
     }
-    if (res.preflight_blocked && res.preflight) {
-      renderPreflightModal(filename, res.preflight);
+    if (res.blocked_by_capacity || (res.preflight_blocked && res.preflight)) {
+      showToast(res.message, 4500);
+      if (res.preflight) {
+        renderPreflightModal(filename, res.preflight, { blockedByCapacity: Boolean(res.blocked_by_capacity) });
+      }
       return;
     }
-    showToast(res.message);
+    if (res.warnings && res.warnings.length) {
+      appendMessage("system", `⚠ ${filename}: ${res.warnings.join(" | ")}`);
+    }
+    showToast(res.message, res.warnings && res.warnings.length ? 4800 : 3200);
     if (res.success) {
       appendMessage("system", `Loaded ${filename} | Flags: ${res.offload?.cli_preview || ""}`);
       renderInstalled(await api("list_models"));

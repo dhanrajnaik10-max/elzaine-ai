@@ -170,14 +170,76 @@ def read_gguf_metadata(file_path: Path) -> Dict[str, Any]:
     return meta
 
 
+def count_gguf_parameters(file_path: Path, fallback_param_b: float = 0.0) -> Dict[str, Any]:
+    """
+    Reads real tensor shapes from the GGUF header (no weights loaded) and sums
+    total parameter count so renamed files (e.g. a 50B model renamed chat.gguf)
+    cannot bypass tier checks or hardware safety guards.
+    """
+    out: Dict[str, Any] = {
+        "valid": False,
+        "total_params": 0,
+        "param_b": float(fallback_param_b or 0.0),
+        "source": "fallback",
+    }
+    if not file_path.is_file():
+        return out
+
+    size_bytes = file_path.stat().st_size
+    try:
+        with file_path.open("rb") as f:
+            if f.read(4) != _GGUF_MAGIC:
+                return out
+            version, tensor_count, kv_count = struct.unpack("<IQQ", f.read(20))
+            if tensor_count > 100_000 or kv_count > 50_000:
+                return out
+            for _ in range(kv_count):
+                _read_str(f)
+                vtype = struct.unpack("<I", f.read(4))[0]
+                _skip_value(f, vtype)
+
+            total_params = 0
+            for _ in range(tensor_count):
+                _read_str(f)  # tensor name
+                n_dims = struct.unpack("<I", f.read(4))[0]
+                if n_dims > 8:
+                    raise ValueError(f"Unreasonable tensor rank: {n_dims}")
+                dims = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims)) if n_dims else ()
+                f.seek(12, 1)  # uint32 ggml_type + uint64 rel_offset
+                if dims:
+                    prod = 1
+                    for d in dims:
+                        prod *= max(1, int(d))
+                    total_params += prod
+
+            out["valid"] = True
+            out["version"] = int(version)
+            out["total_params"] = int(total_params)
+            if total_params > 0:
+                out["param_b"] = round(total_params / 1e9, 3)
+                out["source"] = "gguf_header"
+                return out
+    except Exception as err:
+        out["error"] = str(err)
+
+    # Conservative lower-bound size sanity fallback (~0.90 GB/B upper for Q8/F16, ~0.58 for Q4)
+    if size_bytes > 0 and out["param_b"] <= 0:
+        est_b = (size_bytes / BYTES_PER_GB) / 0.58
+        out["param_b"] = round(max(0.1, est_b), 2)
+        out["source"] = "file_size_estimate"
+    return out
+
+
 def gguf_to_arch_spec(file_path: Path, fallback_param_b: float = 7.0) -> ModelArchSpec:
     """Builds a ModelArchSpec directly from a local GGUF header."""
     m = read_gguf_metadata(file_path)
+    counted = count_gguf_parameters(file_path, fallback_param_b=fallback_param_b)
+    real_param_b = float(counted["param_b"]) if counted["param_b"] > 0 else float(fallback_param_b)
     if not m.get("valid"):
         size_gb = round(file_path.stat().st_size / BYTES_PER_GB, 3) if file_path.is_file() else 4.5
-        return ModelArchSpec(param_b=fallback_param_b, weight_gb=size_gb)
+        return ModelArchSpec(param_b=real_param_b, weight_gb=size_gb)
     return ModelArchSpec(
-        param_b=fallback_param_b,
+        param_b=real_param_b,
         weight_gb=float(m.get("size_gb", 4.5)),
         num_layers=int(m.get("num_layers", 32)),
         num_kv_heads=int(m.get("num_kv_heads", 8)),

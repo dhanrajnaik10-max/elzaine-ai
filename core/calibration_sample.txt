@@ -1,0 +1,23 @@
+Elzaine AI built-in mini calibration corpus for mixed-precision quantization.
+Systems engineering balances latency, memory bandwidth, numerical stability, and disk I/O.
+def quicksort(arr):
+    if len(arr) <= 1:
+        return arr
+    pivot = arr[len(arr) // 2]
+    left = [x for x in arr if x < pivot]
+    mid = [x for x in arr if x == pivot]
+    right = [x for x in arr if x > pivot]
+    return quicksort(left) + mid + quicksort(right)
+
+SELECT department, COUNT(*) AS employees, AVG(salary) AS avg_pay
+FROM staff
+WHERE active = 1
+GROUP BY department
+ORDER BY avg_pay DESC;
+
+In transformer inference, attention key tensors are generally more sensitive to aggressive quantization than value tensors, while routed mixture-of-experts feed-forward layers can often be compressed further with importance-matrix weighting.
+The patient presented with persistent fatigue, mild fever, and elevated C-reactive protein; differential diagnosis should consider infectious, autoimmune, and hematologic causes based on clinical history.
+Under standard contract law, limitation-of-liability clauses must be evaluated alongside indemnification obligations, governing law, and force majeure exceptions.
+Calculate net present value by discounting each period cash flow by (1 + r)^t and subtracting the initial capital expenditure.
+1234567890 + 9876543210 = 11111111100. Prove by induction that the sum of the first n positive integers equals n*(n+1)/2.
+Hindi/Indic sanity: नमस्ते, यह एक स्थानीय ऑफ़लाइन एआई प्रणाली है जो गोपनीयता को प्राथमिकता देती है।

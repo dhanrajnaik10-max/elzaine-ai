@@ -187,20 +187,207 @@ class TestElzaineV004(unittest.TestCase):
             ws.stop()
 
     def test_engine_blocks_pro_features_on_free_tier(self) -> None:
+        from unittest.mock import patch
+
         mgr = ElzaineLicenseManager(self.db)
         eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
         try:
-            dl_res = eng.start_download("Qwen2.5-32B-Instruct-IQ2_M.gguf", repo_id="bartowski/Qwen2.5-32B-Instruct-GGUF")
-            self.assertFalse(dl_res["success"])
-            self.assertTrue(dl_res.get("pro_required"))
+            # New policy: Free users CAN download any model (with warning), but cannot run >9B / Pro tools
+            with patch.object(eng, "_download_worker", return_value=None):
+                dl_res = eng.start_download(
+                    "Qwen2.5-32B-Instruct-IQ2_M.gguf",
+                    size_gb=10.5,
+                    repo_id="bartowski/Qwen2.5-32B-Instruct-GGUF",
+                    override_hardware={
+                        "total_ram_gb": 16.0,
+                        "available_ram_gb": 11.0,
+                        "total_vram_gb": 8.0,
+                        "free_vram_gb": 7.25,
+                        "disk_free_gb": 100.0,
+                    },
+                )
+            self.assertTrue(dl_res["success"], dl_res)
+            self.assertTrue(dl_res.get("warnings"))
+            self.assertIn("Pro", dl_res["warnings"][0])
+
             api_res = eng.toggle_openai_api_server(True, port=18899)
             self.assertFalse(api_res["success"])
             self.assertTrue(api_res.get("pro_required"))
+            shard_res = eng.shard_model_to_layers("/tmp/nonexistent.gguf")
+            self.assertFalse(shard_res["success"])
+            self.assertTrue(shard_res.get("pro_required"))
             gen_res = eng.generate_response("Hello")
             self.assertFalse(gen_res["success"])
             self.assertTrue(gen_res.get("no_model_loaded"))
         finally:
             eng.shutdown()
+
+    def test_gguf_header_param_count_blocks_renamed_50b_on_free(self) -> None:
+        from unittest.mock import patch
+        from core.gguf_meta import count_gguf_parameters
+
+        def _s(text: str) -> bytes:
+            raw = text.encode("utf-8")
+            return struct.pack("<Q", len(raw)) + raw
+
+        # Build a valid GGUF v3 named innocently "chat.gguf" whose tensor dims sum to 50B params
+        hdr = bytearray(b"GGUF")
+        hdr.extend(struct.pack("<IQQ", 3, 1, 1))
+        hdr.extend(_s("general.architecture"))
+        hdr.extend(struct.pack("<I", 8))
+        hdr.extend(_s("llama"))
+        hdr.extend(_s("blk.0.ffn_down.weight"))
+        hdr.extend(struct.pack("<IQQ", 2, 50_000, 1_000_000))  # 50,000 * 1,000,000 = 50B
+        hdr.extend(struct.pack("<IQ", 0, 0))
+        hdr.extend(b"\x00" * 128)
+        renamed = self.tmp_path / "chat.gguf"
+        renamed.write_bytes(bytes(hdr))
+
+        counted = count_gguf_parameters(renamed, fallback_param_b=7.0)
+        self.assertTrue(counted["valid"])
+        self.assertEqual(counted["source"], "gguf_header")
+        self.assertAlmostEqual(counted["param_b"], 50.0, places=2)
+
+        # Also check 51B file exceeds Pro recommended 50B tier with warning (NOT blocked!)
+        hdr51 = bytearray(b"GGUF")
+        hdr51.extend(struct.pack("<IQQ", 3, 1, 1))
+        hdr51.extend(_s("general.architecture"))
+        hdr51.extend(struct.pack("<I", 8))
+        hdr51.extend(_s("llama"))
+        hdr51.extend(_s("blk.0.ffn_down.weight"))
+        hdr51.extend(struct.pack("<IQQ", 2, 51_000, 1_000_000))  # 51B
+        hdr51.extend(struct.pack("<IQ", 0, 0))
+        hdr51.extend(b"\x00" * 128)
+        big51 = self.tmp_path / "friendly.gguf"
+        big51.write_bytes(bytes(hdr51))
+
+        priv = Ed25519PrivateKey.generate()
+        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
+        eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
+        try:
+            with patch("core.engine.MODELS_DIR", self.tmp_path), patch("core.engine._find_binary", return_value=None):
+                free_res = eng.load_model("chat.gguf")
+                self.assertFalse(free_res["success"])
+                self.assertTrue(free_res.get("pro_required"))
+                self.assertAlmostEqual(free_res["real_param_b"], 50.0, places=1)
+                self.assertEqual(free_res["param_source"], "gguf_header")
+
+                # Verify list_downloaded_models also flags renamed 50B file
+                listed = {m["name"]: m for m in eng.list_downloaded_models()}
+                self.assertTrue(listed["chat.gguf"]["pro_locked"])
+                self.assertTrue(listed["chat.gguf"]["download_allowed"])
+                self.assertAlmostEqual(listed["chat.gguf"]["param_b"], 50.0, places=1)
+
+                # Activate Pro -> 51B model MUST NOT be blocked, MUST emit >50B warning
+                pb = json.dumps({"tier": "pro", "email": "pro@test.dev", "expires_at": None}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+                mgr.activate_license_key(f"ELZ1.{_b64url(pb)}.{_b64url(priv.sign(pb))}")
+                pro_res = eng.load_model("friendly.gguf")
+                self.assertFalse(pro_res.get("pro_required", False))
+                self.assertTrue(pro_res.get("missing_runtime"))  # proceeded past all policy guards!
+                self.assertTrue(pro_res.get("exceeds_pro_recommended"))
+                self.assertTrue(any("50B" in w for w in pro_res.get("warnings", [])))
+        finally:
+            eng.shutdown()
+
+    def test_free_capacity_block_and_pro_nonblocking_warnings(self) -> None:
+        from unittest.mock import patch
+
+        gpath = self.tmp_path / "small-8b.gguf"
+        _write_minimal_gguf(gpath, arch="llama", layers=32, experts=0)
+
+        priv = Ed25519PrivateKey.generate()
+        pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        mgr = ElzaineLicenseManager(self.db, public_key_b64=_b64url(pub_raw))
+        eng = ElzaineInferenceEngine(self.db, license_checker=mgr)
+        fake_pf = {"fits": False, "status": "Insufficient RAM", "message": "Needs more RAM."}
+        fake_dc = {"alert_level": "needs_compression", "summary": "System capacity exceeded."}
+        try:
+            with (
+                patch("core.engine.MODELS_DIR", self.tmp_path),
+                patch("core.engine._find_binary", return_value=None),
+                patch.object(ElzaineCompatibilityEngine, "preflight_check", return_value=fake_pf),
+                patch.object(ElzaineCompatibilityEngine, "assess_device_capability", return_value=fake_dc),
+            ):
+                # Free blocked even with force_load=True!
+                free_res = eng.load_model("small-8b.gguf", force_load=True)
+                self.assertFalse(free_res["success"])
+                self.assertTrue(free_res.get("blocked_by_capacity"))
+
+                # Pro NOT blocked; receives warning & slot-save-path!
+                pb = json.dumps({"tier": "pro", "email": "pro@test.dev", "expires_at": None}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+                mgr.activate_license_key(f"ELZ1.{_b64url(pb)}.{_b64url(priv.sign(pb))}")
+                pro_res = eng.load_model("small-8b.gguf", force_load=True)
+                self.assertFalse(pro_res.get("blocked_by_capacity", False))
+                self.assertTrue(pro_res.get("missing_runtime"))
+                self.assertTrue(pro_res.get("exceeds_system_capacity"))
+                self.assertTrue(any("System capacity exceeded" in w for w in pro_res.get("warnings", [])))
+                self.assertIn("--slot-save-path", pro_res["offload"]["flags"])
+        finally:
+            eng.shutdown()
+
+    def test_pro_quant_kv_moe_draft_and_cores_upgrades(self) -> None:
+        # 1. Asymmetric KV cache exact formula: q8_0 K / q4_0 V
+        q8_q8 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "q8_0", "q8_0")
+        q8_q4 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "q8_0", "q4_0")
+        q4_q4 = ElzaineCompatibilityEngine.calculate_kv_cache_bytes(32, 8, 128, 4096, "q4_0", "q4_0")
+        self.assertGreater(q8_q8, q8_q4)
+        self.assertGreater(q8_q4, q4_q4)
+        self.assertAlmostEqual(q8_q4, (q8_q8 + q4_q4) / 2, delta=1)
+
+        # 2. UD-* dynamic quant prioritized over regular IQ3_M when both fit
+        cands = [
+            {"quant": "IQ3_M", "filename": "Model-IQ3_M.gguf", "size_gb": 9.1},
+            {"quant": "IQ3_M", "filename": "Model-UD-IQ3_M.gguf", "size_gb": 9.3},
+        ]
+        chosen = ElzaineCompatibilityEngine.select_optimal_quant(24.0, available_budget_gb=10.5, candidate_quants=cands)
+        self.assertIn("-UD-", chosen["filename"])
+
+        # 3. Mixed-precision --tensor-type flags for IQ2/IQ3 (including MoE router protection)
+        mp_moe = ElzaineCompatibilityEngine.get_mixed_precision_flags("IQ3_M", is_moe=True)
+        self.assertIn("token_embd.weight=Q6_K", mp_moe)
+        self.assertIn("output.weight=Q6_K", mp_moe)
+        self.assertIn("attn_v=Q6_K", mp_moe)
+        self.assertIn("ffn_gate_inp=Q8_0", mp_moe)
+        self.assertEqual(ElzaineCompatibilityEngine.get_mixed_precision_flags("Q4_K_M", is_moe=False), [])
+
+        # 4. Physical P-core detection
+        self.assertGreaterEqual(ElzaineCompatibilityEngine.detect_physical_cores(), 1)
+
+        # 5. Surgical MoE -ot pinning + speculative draft + slot-save-path + --threads
+        moe = ModelArchSpec(param_b=30.0, weight_gb=11.4, num_layers=48, num_kv_heads=4, head_dim=128, expert_count=128)
+        m_surg = ElzaineCompatibilityEngine.compute_offload_flags(
+            moe,
+            ctx_size=4096,
+            kv_cache_type="q8_0",
+            surgical_moe=True,
+            draft_model_path="/tmp/draft.gguf",
+            slot_cache_dir="/tmp/slots",
+            override_safe_vram_gb=2.5,
+            override_total_ram_gb=16.0,
+        )
+        self.assertEqual(m_surg["offload_mode"], "moe_surgical")
+        self.assertIn("-ot", m_surg["flags"])
+        self.assertIn(r"blk\.\d+\.ffn_(up|down|gate)_exps=CPU", m_surg["flags"])
+        self.assertIn("--threads", m_surg["flags"])
+        self.assertIn("--model-draft", m_surg["flags"])
+        self.assertIn("--draft-max", m_surg["flags"])
+        self.assertIn("--slot-save-path", m_surg["flags"])
+
+        # 6. Draft suggestion family mapping & dense gpu_layer_penalty
+        self.assertIsNotNone(ElzaineCompatibilityEngine.suggest_draft_model("Qwen2.5-32B-Instruct-Q4_K_M.gguf"))
+        self.assertIsNone(ElzaineCompatibilityEngine.suggest_draft_model("Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"))
+        dense = ModelArchSpec(param_b=24.0, weight_gb=10.7, num_layers=40, num_kv_heads=8, head_dim=128)
+        d_base = ElzaineCompatibilityEngine.compute_offload_flags(dense, override_safe_vram_gb=7.25, override_total_ram_gb=16.0)
+        d_pen = ElzaineCompatibilityEngine.compute_offload_flags(dense, gpu_layer_penalty=4, override_safe_vram_gb=7.25, override_total_ram_gb=16.0)
+        self.assertEqual(d_pen["n_gpu_layers"], max(0, d_base["n_gpu_layers"] - 4))
+
+        # 7. Asymmetric KV auto-ladder: q8_0/q8_0 steps down to q8_0/q4_0 when headroom < 1.5 GB
+        spec_kv = ModelArchSpec(param_b=8.0, weight_gb=4.9, num_layers=32, num_kv_heads=8, head_dim=128)
+        lad = ElzaineCompatibilityEngine.compute_offload_flags(
+            spec_kv, ctx_size=8192, kv_cache_type="q8_0", override_safe_vram_gb=3.2, override_total_ram_gb=16.0
+        )
+        self.assertEqual(lad["kv_cache_type"], "q8_0/q4_0")
 
     def test_device_capability_alerts_and_download_guard(self) -> None:
         # 1a. 141B MoE model on 8 GB VRAM + 16 GB RAM + 100 GB SSD -> disk_streaming mode!
