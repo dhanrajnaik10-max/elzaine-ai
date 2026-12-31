@@ -47,6 +47,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "break_reminder_enabled": True,
     "notify_completion": True,
     "notify_hardware": True,
+    "active_ai_provider": "local",
+    "display_name": "ELZAINE USER",
 }
 
 # Stale or bloated keys stripped during migration from v0.0.3 / v0.0.7 JSON
@@ -123,6 +125,14 @@ CREATE TABLE IF NOT EXISTS license_state (
     expires_at TEXT NOT NULL DEFAULT '',
     payload_json TEXT NOT NULL DEFAULT '{}',
     verified_offline INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_keys (
+    provider TEXT PRIMARY KEY,
+    api_key TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
@@ -537,6 +547,66 @@ class ElzaineDB:
                     _utc_now_iso(),
                 ),
             )
+            conn.commit()
+
+    # ------------------------------------------------------------------
+    # Local BYOK Online AI provider keys (never echoed unmasked to UI)
+    # ------------------------------------------------------------------
+    def set_provider_config(
+        self,
+        provider: str,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> None:
+        prov = str(provider).strip().lower()
+        if not prov:
+            return
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT api_key, model, base_url FROM provider_keys WHERE provider = ?",
+                (prov,),
+            ).fetchone()
+            cur_key = existing["api_key"] if existing else ""
+            cur_model = existing["model"] if existing else ""
+            cur_base = existing["base_url"] if existing else ""
+            new_key = cur_key if api_key is None else str(api_key).strip()
+            new_model = cur_model if model is None else str(model).strip()
+            new_base = cur_base if base_url is None else str(base_url).strip()
+            conn.execute(
+                """
+                INSERT INTO provider_keys(provider, api_key, model, base_url, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(provider) DO UPDATE SET
+                    api_key = excluded.api_key,
+                    model = excluded.model,
+                    base_url = excluded.base_url,
+                    updated_at = excluded.updated_at
+                """,
+                (prov, new_key, new_model, new_base, _utc_now_iso()),
+            )
+            conn.commit()
+
+    def get_provider_config(self, provider: str) -> Dict[str, Any]:
+        prov = str(provider).strip().lower()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT provider, api_key, model, base_url, updated_at FROM provider_keys WHERE provider = ?",
+                (prov,),
+            ).fetchone()
+            return dict(row) if row else {"provider": prov, "api_key": "", "model": "", "base_url": "", "updated_at": ""}
+
+    def list_provider_configs(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT provider, api_key, model, base_url, updated_at FROM provider_keys ORDER BY provider"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_provider_key(self, provider: str) -> None:
+        prov = str(provider).strip().lower()
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM provider_keys WHERE provider = ?", (prov,))
             conn.commit()
 
     # ------------------------------------------------------------------

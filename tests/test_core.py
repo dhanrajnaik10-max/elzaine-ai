@@ -741,6 +741,52 @@ class TestElzaineV004(unittest.TestCase):
         self.assertEqual(cuda_hit["name"], "llama-b13849-bin-win-cuda-12.4-x64.zip")
         self.assertIsNone(_select_asset([{"name": "nightly-tag.txt"}], "Windows", "cpu"))
 
+    def test_online_ai_byok_key_files_and_db_storage(self) -> None:
+        from core.online_ai import (
+            call_online_provider,
+            detect_provider_from_key,
+            mask_api_key,
+            parse_api_key_file_content,
+        )
+
+        # 1. Masking & auto-detection
+        self.assertEqual(mask_api_key("AIzaSy1234567890ABCD"), "AIza••••ABCD")
+        self.assertEqual(detect_provider_from_key("AIzaSyDummy"), "gemini")
+        self.assertEqual(detect_provider_from_key("sk-ant-api03-xyz"), "claude")
+        self.assertEqual(detect_provider_from_key("gsk_abcdef"), "groq")
+        self.assertEqual(detect_provider_from_key("sk-or-v1-abc"), "openrouter")
+
+        # 2. Parse .env, .json, and plain .txt key files
+        env_parsed = parse_api_key_file_content(
+            "keys.env",
+            "# comment\nGEMINI_API_KEY=\"AIzaSyTestKey12345\"\nOPENAI_API_KEY=sk-proj-Test9999\n",
+        )
+        self.assertEqual({x["provider"] for x in env_parsed}, {"gemini", "openai"})
+
+        json_parsed = parse_api_key_file_content(
+            "providers.json",
+            json.dumps({"claude": "sk-ant-TestKey55", "groq": {"api_key": "gsk_Test77", "model": "llama-3.1-8b-instant"}}),
+        )
+        self.assertEqual({x["provider"] for x in json_parsed}, {"claude", "groq"})
+        self.assertEqual([x for x in json_parsed if x["provider"] == "groq"][0]["model"], "llama-3.1-8b-instant")
+
+        txt_parsed = parse_api_key_file_content("gemini.txt", "AIzaSySingleKey98765\n")
+        self.assertEqual(len(txt_parsed), 1)
+        self.assertEqual(txt_parsed[0]["provider"], "gemini")
+
+        # 3. Dedicated SQLite provider_keys CRUD (separate from stripped legacy api_keys)
+        self.db.set_provider_config("gemini", api_key="AIzaSySecret1234", model="gemini-2.5-flash")
+        cfg = self.db.get_provider_config("gemini")
+        self.assertEqual(cfg["api_key"], "AIzaSySecret1234")
+        self.assertEqual(len(self.db.list_provider_configs()), 1)
+        self.db.delete_provider_key("gemini")
+        self.assertEqual(self.db.get_provider_config("gemini")["api_key"], "")
+
+        # 4. Missing API key returns clear guidance without network call
+        res = call_online_provider("openai", "", "Hello")
+        self.assertFalse(res["success"])
+        self.assertTrue(res.get("missing_api_key"))
+
 
 if __name__ == "__main__":
     unittest.main()

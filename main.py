@@ -22,10 +22,17 @@ except ImportError:
     webview = None
 
 from core import APP_VERSION, DATA_DIR, MODELS_DIR, UI_DIR, logger
+from core.catalog import PROFESSION_PROMPTS
 from core.compatibility import ElzaineCompatibilityEngine
 from core.db import ElzaineDB
 from core.engine import ElzaineInferenceEngine
 from core.licensing import ElzaineLicenseManager
+from core.online_ai import (
+    PROVIDER_SPECS,
+    call_online_provider,
+    mask_api_key,
+    parse_api_key_file_content,
+)
 from core.ws_telemetry import WebSocketTelemetryServer
 
 
@@ -57,6 +64,8 @@ class ElzaineDesktopAPI:
             "server": self.engine.get_server_status(),
             "telemetry": self.get_telemetry(),
             "vault": self.get_vault_summary(),
+            "online_providers": self.list_online_providers(),
+            "wallpaper_data_url": self.get_custom_wallpaper_data_url(),
         }
 
     def get_telemetry(self) -> Dict[str, Any]:
@@ -116,6 +125,131 @@ class ElzaineDesktopAPI:
             return {"success": True, "path": str(wp)}
         except Exception as err:
             return {"success": False, "message": str(err)}
+
+    def get_custom_wallpaper_data_url(self) -> str:
+        wp = DATA_DIR / "custom_bg.webp"
+        if not wp.is_file():
+            return ""
+        try:
+            raw = wp.read_bytes()
+            return "data:image/webp;base64," + base64.b64encode(raw).decode("ascii")
+        except OSError:
+            return ""
+
+    # ------------------------------------------------------------------
+    # Online AI (Optional BYOK Cloud Providers alongside Offline Local)
+    # ------------------------------------------------------------------
+    def list_online_providers(self) -> List[Dict[str, Any]]:
+        saved = {row["provider"]: row for row in self.db.list_provider_configs()}
+        out: List[Dict[str, Any]] = []
+        for pid, spec in PROVIDER_SPECS.items():
+            row = saved.get(pid, {})
+            raw_key = str(row.get("api_key", ""))
+            out.append({
+                "id": pid,
+                "label": spec["label"],
+                "placeholder": spec["placeholder"],
+                "default_model": spec["default_model"],
+                "default_base_url": spec["default_base_url"],
+                "env_var": spec["env_var"],
+                "configured": bool(raw_key) or (pid == "custom" and bool(row.get("base_url"))),
+                "key_masked": mask_api_key(raw_key),
+                "model": str(row.get("model") or spec["default_model"]),
+                "base_url": str(row.get("base_url") or spec["default_base_url"]),
+                "updated_at": str(row.get("updated_at") or ""),
+            })
+        return out
+
+    def save_online_provider(
+        self,
+        provider: str,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        pid = str(provider).strip().lower()
+        if pid not in PROVIDER_SPECS:
+            return {"success": False, "message": f"Unknown provider: {provider}"}
+        # If api_key is empty string on save, keep existing key unless user explicitly deletes it
+        key_val = None if (api_key is None or str(api_key).strip() == "") else str(api_key).strip()
+        self.db.set_provider_config(pid, api_key=key_val, model=model, base_url=base_url)
+        return {
+            "success": True,
+            "message": f"Saved {PROVIDER_SPECS[pid]['label']} settings locally.",
+            "providers": self.list_online_providers(),
+        }
+
+    def import_api_key_file(
+        self,
+        filename: str,
+        content: str,
+        fallback_provider: str = "",
+    ) -> Dict[str, Any]:
+        parsed = parse_api_key_file_content(filename, content, fallback_provider=fallback_provider)
+        if not parsed:
+            return {
+                "success": False,
+                "message": (
+                    "Could not detect any API key in that file. Supported: .txt (single key), "
+                    ".env (GEMINI_API_KEY=..., OPENAI_API_KEY=..., etc.), or .json."
+                ),
+            }
+        imported: List[str] = []
+        for item in parsed:
+            self.db.set_provider_config(
+                item["provider"],
+                api_key=item["api_key"],
+                model=item["model"] or None,
+                base_url=item["base_url"] or None,
+            )
+            imported.append(PROVIDER_SPECS[item["provider"]]["label"])
+        return {
+            "success": True,
+            "imported": imported,
+            "message": f"Imported API key(s) locally for: {', '.join(dict.fromkeys(imported))}",
+            "providers": self.list_online_providers(),
+        }
+
+    def delete_online_provider(self, provider: str) -> Dict[str, Any]:
+        pid = str(provider).strip().lower()
+        self.db.delete_provider_key(pid)
+        if self.db.get_all_settings().get("active_ai_provider") == pid:
+            self.db.set_setting("active_ai_provider", "local")
+        return {
+            "success": True,
+            "message": f"Removed stored key for {PROVIDER_SPECS.get(pid, {}).get('label', pid)}.",
+            "providers": self.list_online_providers(),
+        }
+
+    def test_online_provider(self, provider: str) -> Dict[str, Any]:
+        pid = str(provider).strip().lower()
+        cfg = self.db.get_provider_config(pid)
+        res = call_online_provider(
+            provider=pid,
+            api_key=cfg.get("api_key", ""),
+            prompt="Reply with exactly: OK",
+            system_prompt="You are a connectivity test. Reply with OK.",
+            model=cfg.get("model", ""),
+            base_url=cfg.get("base_url", ""),
+            temperature=0.0,
+            max_tokens=16,
+            timeout=20.0,
+        )
+        return res
+
+    def export_workspace_data(self) -> Dict[str, Any]:
+        """Exports non-secret workspace settings, chat history, and installed model metadata."""
+        return {
+            "app_version": APP_VERSION,
+            "settings": self.db.get_all_settings(),
+            "chat_history": self.db.get_chat_history(limit=500),
+            "installed_models": self.engine.list_downloaded_models(),
+            "online_providers_configured": [
+                {"id": p["id"], "label": p["label"], "configured": p["configured"], "model": p["model"]}
+                for p in self.list_online_providers()
+                if p["configured"]
+            ],
+        }
 
     def submit_feedback(self, category: str, rating: int, message: str) -> Dict[str, Any]:
         return self.licensing.submit_feedback(category, rating, message)
@@ -217,13 +351,36 @@ class ElzaineDesktopAPI:
         profession: str = "general",
         temperature: float = 0.7,
         max_tokens: int = 1024,
+        provider: str = "",
     ) -> Dict[str, Any]:
-        return self.engine.generate_response(
+        chosen = (provider or self.db.get_all_settings().get("active_ai_provider") or "local").strip().lower()
+        if chosen in ("local", "offline", ""):
+            return self.engine.generate_response(
+                prompt=prompt,
+                profession=profession,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        cfg = self.db.get_provider_config(chosen)
+        sys_prompt = PROFESSION_PROMPTS.get(profession, PROFESSION_PROMPTS["general"])
+        res = call_online_provider(
+            provider=chosen,
+            api_key=cfg.get("api_key", ""),
             prompt=prompt,
-            profession=profession,
+            system_prompt=sys_prompt,
+            model=cfg.get("model", ""),
+            base_url=cfg.get("base_url", ""),
             temperature=temperature,
             max_tokens=max_tokens,
         )
+        if res.get("success") and self.db.get_all_settings().get("auto_save_history", True):
+            self.db.append_chat(
+                user_msg=prompt,
+                assistant_msg=res["text"],
+                profession=profession,
+                model_name=f"{chosen}:{res.get('model', '')}",
+            )
+        return res
 
     def start_quantization_job(
         self,

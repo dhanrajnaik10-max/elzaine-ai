@@ -1,347 +1,638 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Elzaine AI v0.0.4 — Free Private Local LLM Engine</title>
-  <link rel="stylesheet" href="styles.css" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Elzaine AI v0.0.4 — Offline &amp; Online AI Workspace</title>
+    <link rel="icon" type="image/png" href="logo.png">
+    <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="aurora-layer">
-    <div class="aurora-blob aurora-1"></div>
-    <div class="aurora-blob aurora-2"></div>
-  </div>
 
-  <!-- Left Sidebar -->
-  <aside class="sidebar">
-    <div class="brand">
-      <picture>
-        <source srcset="logo.webp" type="image/webp" />
-        <img src="logo.png" alt="Elzaine AI" />
-      </picture>
-      <div>
-        <div class="brand-title">Elzaine AI</div>
-        <div class="brand-ver" id="appVersionLabel">v0.0.4 • Free &amp; Open Source</div>
-      </div>
+    <!-- =====================================================================
+         CUSTOM WALLPAPER & AMBIENT AURORA BACKGROUND LAYERS
+         ===================================================================== -->
+    <div class="custom-wallpaper-layer" id="customWallpaperLayer"></div>
+    <div class="custom-wallpaper-dimmer" id="customWallpaperDimmer"></div>
+
+    <div class="aurora-container" id="auroraContainer">
+        <div class="aurora-wave aurora-left"></div>
+        <div class="aurora-wave aurora-right"></div>
+        <div class="ambient-glow"></div>
     </div>
 
-    <div class="nav-group">
-      <button class="nav-btn active" id="btnNewChat">+ New Chat</button>
-      <button class="nav-btn" id="btnOpenCatalog">
-        <span>All Models (44+)</span>
-        <span class="badge badge-free">HF</span>
-      </button>
-      <button class="nav-btn" id="btnOpenQuantLab">
-        <span>Quantization Lab</span>
-        <span class="badge badge-ok">Free</span>
-      </button>
-      <button class="nav-btn" id="btnToggleApi">
-        <span>OpenAI API Server</span>
-        <span class="badge badge-ok" id="apiBadge">Ready</span>
-      </button>
-      <button class="nav-btn" id="btnOpenSettings">Settings &amp; Storage</button>
+    <!-- =====================================================================
+         LEFT COLLAPSIBLE GEMINI-STYLE SLIDE BAR
+         ===================================================================== -->
+    <aside class="gemini-sidebar" id="geminiSidebar">
+        <div>
+            <div class="sb-header-row">
+                <div class="sb-brand-group">
+                    <button class="sb-logo-btn" id="btnToggleSidebarLogo" title="Expand / Collapse Slide Bar">
+                        <img src="logo.png" alt="Elzaine AI" class="sidebar-logo-img">
+                    </button>
+                    <span class="sb-brand-title" id="btnToggleSidebarTitle">elzaine.ai</span>
+                </div>
+
+                <div class="sb-header-actions">
+                    <button class="sb-top-icon-btn" id="btnToggleSbSearch" title="Search chats &amp; models">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/></svg>
+                    </button>
+                    <button class="sb-top-icon-btn" id="btnCollapseSidebar" title="Collapse slide bar">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="sb-search-wrapper" id="sbSearchWrapper">
+                <input type="text" id="sbSearchInput" placeholder="Search chats or downloaded models...">
+            </div>
+
+            <nav class="sb-nav">
+                <button class="sb-nav-item active" id="navNewChat" title="New chat">
+                    <span class="sb-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></span>
+                    <span class="sb-label">New chat</span>
+                </button>
+
+                <button class="sb-nav-item rail-only-search" id="navRailSearch" title="Search">
+                    <span class="sb-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/></svg></span>
+                    <span class="sb-label">Search</span>
+                </button>
+
+                <button class="sb-nav-item" id="navLibrary" title="Library (Downloaded Offline Models)">
+                    <span class="sb-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg></span>
+                    <span class="sb-label">Library</span>
+                </button>
+
+                <button class="sb-nav-item" id="navHistory" title="Chat History">
+                    <span class="sb-icon history-symbol">⟲</span>
+                    <span class="sb-label">Chat History</span>
+                </button>
+
+                <button class="sb-nav-item" id="navApiKeys" title="Online AI &amp; API Keys (BYOK)">
+                    <span class="sb-icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></span>
+                    <span class="sb-label">Online AI &amp; Keys</span>
+                </button>
+
+                <button class="sb-nav-item" id="navQuantLab" title="Engine, Quant Lab &amp; SSD Streaming">
+                    <span class="sb-icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
+                    <span class="sb-label">Engine &amp; Quant Lab</span>
+                </button>
+            </nav>
+        </div>
+
+        <div class="sb-middle-scroll" id="sbMiddleScroll">
+            <div class="sb-section-label" id="sbSectionLabel">Workspace</div>
+            <div class="sb-filter-row">
+                <span class="sb-filter-title" id="sbListHeaderTitle">All Chats ⌄</span>
+            </div>
+            <div id="sbLibraryTotalWrap"></div>
+            <div class="sb-dynamic-list" id="sbDynamicList"></div>
+        </div>
+
+        <div class="sb-footer">
+            <button class="sb-settings-rail-btn" id="btnRailSettings" title="Settings">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+
+            <div class="sb-profile-row">
+                <div class="sb-profile-trigger" id="btnProfileTrigger" title="Online AI Keys &amp; Profile">
+                    <div class="sb-avatar" id="userAvatarBadge">EL</div>
+                    <div class="sb-profile-text">
+                        <span class="sb-user-name" id="sidebarUserName">ELZAINE USER</span>
+                        <span class="sb-user-tier" id="sidebarUserTier">Free &amp; Open Source · MIT</span>
+                    </div>
+                </div>
+                <button class="sb-settings-expanded-btn" id="btnExpandedSettings" title="Settings">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+            </div>
+        </div>
+    </aside>
+
+    <!-- =====================================================================
+         RIGHT SLIDE-OUT HUGGING FACE MODEL EXPLORER DRAWER
+         ===================================================================== -->
+    <aside class="right-catalog-sidebar" id="modelsCatalogSidebar">
+        <div class="catalog-header">
+            <div>
+                <div class="catalog-title">🤗 Hugging Face Model Explorer</div>
+                <div class="catalog-subtitle">Smart ?blobs=true quant routing • Pause, Resume &amp; Restart</div>
+            </div>
+            <button class="close-sidebar-btn" id="btnCloseCatalog">×</button>
+        </div>
+
+        <div class="hf-search-bar">
+            <input type="text" id="hfSearchInput" placeholder="Search any GGUF on Hugging Face (e.g. Qwen, Llama, Mistral)...">
+            <button class="hf-live-btn" id="btnHfSearch">Search HF</button>
+        </div>
+
+        <div class="hf-tier-tabs" id="hfTierTabs">
+            <button class="hf-tier-tab active" data-tier="ALL">All Ordered</button>
+            <button class="hf-tier-tab" data-tier="School">1. School</button>
+            <button class="hf-tier-tab" data-tier="Undergraduate">2. Undergraduate</button>
+            <button class="hf-tier-tab" data-tier="Post Graduate">3. Post Graduate</button>
+            <button class="hf-tier-tab" data-tier="Work">4. Work</button>
+            <button class="hf-tier-tab" data-tier="Enterprise">5. Enterprise</button>
+            <button class="hf-tier-tab" data-tier="Industry">6. Industry</button>
+            <button class="hf-tier-tab hf-live-tab" data-tier="LIVE_HUB">🌐 Live HF Hub</button>
+        </div>
+
+        <div class="hf-subcat-bar" id="hfSubcatBar" style="display:none;"></div>
+        <div class="catalog-list" id="allModelsCatalogList"></div>
+    </aside>
+    <div class="sidebar-backdrop" id="modelsBackdrop"></div>
+
+    <!-- =====================================================================
+         MAIN WORKSPACE COLUMN (TELEMETRY, HERO, CHAT & STITCH PROMPT DOCK)
+         ===================================================================== -->
+    <div class="workspace-wrapper">
+        <header class="top-nav">
+            <div class="nav-left-spacer">
+                <button class="mode-status-pill" id="modeStatusPill" title="Switch Offline / Online AI or configure API keys">
+                    <span class="ws-dot" id="wsDot"></span>
+                    <span id="modeStatusText">Offline · Local</span>
+                </button>
+            </div>
+
+            <div class="telemetry-pill" id="telemetryPill">
+                <div>RAM: <span id="teleRAM">-- / -- GB</span></div>
+                <div>Safe: <span id="teleSafe">-- GB</span></div>
+                <div>CPU: <span id="teleCPU">--%</span> <span id="teleCPUFreq"></span></div>
+                <div>GPU: <span id="teleGPU">--</span></div>
+                <div>Net: <span id="teleNet">↓ 0 KB/s</span></div>
+            </div>
+
+            <div class="nav-right">
+                <button class="all-models-btn" id="btnOpenAllModels" title="Browse &amp; Download Offline GGUF Models">
+                    <img src="logo.png" alt="" class="btn-logo-img">
+                    <span>All Models</span>
+                </button>
+            </div>
+        </header>
+
+        <main class="canvas-area" id="mainCanvas">
+            <div class="hero-section" id="heroSection">
+                <h1 class="hero-title">✦ ᴇʟᴢᴀɪɴᴇ ✦</h1>
+                <p class="hero-subtitle">Private offline local LLMs + optional online BYOK AI — 100% free &amp; open source</p>
+                <div class="hero-quick-actions">
+                    <button class="hero-chip-btn" id="heroBtnModels">🤗 Download Offline Models</button>
+                    <button class="hero-chip-btn" id="heroBtnApiKeys">🔑 Add Online API Key</button>
+                    <button class="hero-chip-btn" id="heroBtnQuantLab">🧬 Quant Lab &amp; SSD Stream</button>
+                </div>
+            </div>
+
+            <div class="chat-container" id="chatContainer"></div>
+        </main>
+
+        <div class="bottom-dock">
+            <div class="stitch-prompt-box" id="stitchPromptBox">
+                <div class="attach-chip-row" id="attachChipRow"></div>
+                <textarea id="userInput" placeholder="ask elzaine." rows="2"></textarea>
+
+                <div class="prompt-toolbar">
+                    <div class="toolbar-left">
+                        <button class="tool-circle-btn" id="btnAttachFile" title="Attach text/code files">+</button>
+                        <button class="tool-circle-btn" id="voiceBtn" title="Voice-to-Text Input">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                        </button>
+
+                        <div class="selector-pill" style="border-color: rgba(168, 85, 247, 0.45);">
+                            <span>AI:</span>
+                            <select id="providerSelect" style="color: #c084fc;">
+                                <option value="local">🖥️ Local GGUF (Offline)</option>
+                                <option value="gemini">✨ Google Gemini (Online)</option>
+                                <option value="openai">💬 OpenAI ChatGPT (Online)</option>
+                                <option value="claude">🧠 Anthropic Claude (Online)</option>
+                                <option value="groq">⚡ Groq (Online)</option>
+                                <option value="openrouter">🌐 OpenRouter (Online)</option>
+                                <option value="deepseek">🔷 DeepSeek (Online)</option>
+                                <option value="custom">🔌 Custom API (Online)</option>
+                            </select>
+                        </div>
+
+                        <div class="selector-pill">
+                            <span>Role:</span>
+                            <select id="professionSelect">
+                                <option value="general">General</option>
+                                <option value="student">Student</option>
+                                <option value="medical">Medical</option>
+                                <option value="engineer">Engineer</option>
+                                <option value="law">Law</option>
+                                <option value="finance">Finance</option>
+                            </select>
+                        </div>
+
+                        <div class="selector-pill" id="localModelPill">
+                            <span>Model:</span>
+                            <select id="modelSelect">
+                                <option value="">Select downloaded GGUF...</option>
+                            </select>
+                        </div>
+
+                        <button class="dock-mini-btn" id="btnDockLoad" title="Load selected local model">Load</button>
+                        <button class="dock-mini-btn" id="btnDockPreflight" title="Run RAM/VRAM safety check">Check</button>
+                        <button class="dock-mini-btn danger" id="btnDockStop" style="display:none;" title="Stop running llama-server">Stop</button>
+                        <button class="dock-mini-btn" id="btnDockConfigKey" style="display:none;" title="Configure API key for selected provider">API Key</button>
+                    </div>
+
+                    <div class="toolbar-right">
+                        <button class="send-btn" id="btnSend" title="Send Message">↑</button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
-    <div class="sidebar-list">
-      <div class="list-header">Installed Models</div>
-      <div id="installedList"></div>
-      <div class="list-header" style="margin-top:10px;">Recent Chats (SQLite)</div>
-      <div id="historyList"></div>
+    <!-- =====================================================================
+         SETTINGS SUITE MODAL (ORIGINAL 2-COLUMN GLASSMORPHIC DESIGN)
+         ===================================================================== -->
+    <div class="modal-overlay" id="settingsModal">
+        <div class="settings-suite-window">
+            <aside class="settings-sidebar-nav">
+                <div class="settings-nav-brand"><span>⚙️ Settings</span></div>
+
+                <div class="settings-group-header">Account &amp; AI</div>
+                <button class="settings-tab-btn" data-tab="general"><span>⚡</span> General</button>
+                <button class="settings-tab-btn" data-tab="api-keys"><span>🔑</span> Online AI &amp; API Keys</button>
+                <button class="settings-tab-btn" data-tab="language"><span>🌐</span> Language</button>
+                <button class="settings-tab-btn" data-tab="time-management"><span>⏱️</span> Time Management</button>
+                <button class="settings-tab-btn" data-tab="notification"><span>🔔</span> Notification</button>
+                <button class="settings-tab-btn" data-tab="license"><span>✨</span> Open Source (MIT)</button>
+
+                <div class="settings-group-header">Engine &amp; Tools</div>
+                <button class="settings-tab-btn" data-tab="engine-lab"><span>🧬</span> Engine &amp; Quant Lab</button>
+                <button class="settings-tab-btn" data-tab="your-models"><span>📦</span> Your Models</button>
+                <button class="settings-tab-btn" data-tab="manage-history"><span>⟲</span> Manage History</button>
+                <button class="settings-tab-btn" data-tab="your-data"><span>🗄️</span> Your Data</button>
+
+                <div class="settings-group-header">Appearance</div>
+                <button class="settings-tab-btn active" data-tab="visuals"><span>🎨</span> Visuals</button>
+
+                <div class="settings-group-header">Support &amp; Info</div>
+                <button class="settings-tab-btn" data-tab="help-policy"><span>🛡️</span> Help &amp; Privacy</button>
+                <button class="settings-tab-btn" data-tab="service-terms"><span>📜</span> Terms &amp; Safety</button>
+                <button class="settings-tab-btn" data-tab="send-feedback"><span>💬</span> Send Feedback</button>
+                <button class="settings-tab-btn" data-tab="about"><span>ℹ️</span> About</button>
+            </aside>
+
+            <section class="settings-content-area">
+                <div class="settings-top-close-bar">
+                    <span class="settings-breadcrumb" id="settingsBreadcrumb">settings / visuals</span>
+                    <button class="close-sidebar-btn" id="btnCloseSettings">×</button>
+                </div>
+
+                <!-- Visuals -->
+                <div class="settings-pane active" id="pane-visuals">
+                    <div class="visuals-card-container">
+                        <h3>🎨 Interface Wallpaper &amp; Glass Styling</h3>
+                        <p class="pane-desc">Upload any image from your PC as a custom wallpaper and tune overlay dimness, frosted blur, and chatbox opacity.</p>
+
+                        <div class="settings-group">
+                            <label>Custom App Wallpaper</label>
+                            <div class="wallpaper-actions">
+                                <button class="upload-wallpaper-btn" id="btnUploadWallpaper">🖼️ Upload Custom Image</button>
+                                <button class="reset-wallpaper-btn" id="btnResetWallpaper">Reset Default</button>
+                            </div>
+                            <input type="file" id="bgImageUploader" accept="image/*" style="display:none;">
+                        </div>
+
+                        <div class="settings-group">
+                            <label for="bgDimSlider">Wallpaper Dimness Overlay: <span id="bgDimVal">45%</span></label>
+                            <input type="range" id="bgDimSlider" min="10" max="90" value="45">
+                        </div>
+
+                        <div class="settings-group">
+                            <label for="bgBlurSlider">Wallpaper Frosted Blur: <span id="bgBlurVal">4px</span></label>
+                            <input type="range" id="bgBlurSlider" min="0" max="24" value="4">
+                        </div>
+
+                        <div class="settings-group">
+                            <label for="chatboxAlphaSlider">Chatbox Glass Opacity: <span id="chatboxAlphaVal">56%</span></label>
+                            <input type="range" id="chatboxAlphaSlider" min="20" max="92" value="56">
+                        </div>
+
+                        <div class="settings-group">
+                            <label for="gpuBackendSelect">GPU Acceleration Preference</label>
+                            <select id="gpuBackendSelect" class="settings-select">
+                                <option value="auto">Auto-Detect (Recommended)</option>
+                                <option value="nvidia">Dedicated GPU (NVIDIA / Vulkan)</option>
+                                <option value="arc">Integrated / Shared GPU</option>
+                                <option value="cpu">CPU Only</option>
+                            </select>
+                        </div>
+
+                        <button class="gmail-signin-btn" id="btnSaveVisuals">Save &amp; Apply Changes</button>
+                    </div>
+                </div>
+
+                <!-- General -->
+                <div class="settings-pane" id="pane-general">
+                    <h3>⚡ General Preferences</h3>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Default Startup Profession Role</div><div class="row-sub">Pre-select this persona when launching Elzaine AI</div></div>
+                        <select id="genDefaultProfession" class="settings-select compact">
+                            <option value="general">General</option><option value="student">Student</option><option value="medical">Medical</option><option value="engineer">Engineer</option><option value="law">Law</option><option value="finance">Finance</option>
+                        </select>
+                    </div>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Display Name</div><div class="row-sub">Shown at the bottom of the slide bar</div></div>
+                        <div style="display:flex;gap:8px;align-items:center;">
+                            <input type="text" id="editProfileNameInput" class="settings-input" style="width:170px;" value="ELZAINE USER">
+                            <button class="upload-wallpaper-btn" id="btnSaveDisplayName" style="flex:0 0 auto;">Save</button>
+                        </div>
+                    </div>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Real-Time Token Streaming</div><div class="row-sub">Stream local responses as they generate</div></div>
+                        <input type="checkbox" id="chkStreamTokens" class="toggle-switch" checked>
+                    </div>
+                </div>
+
+                <!-- Online AI & BYOK API Keys -->
+                <div class="settings-pane" id="pane-api-keys">
+                    <h3>🔑 Online AI &amp; BYOK API Key Vault</h3>
+                    <p class="pane-desc">Keep Elzaine AI 100% offline with local GGUF models, OR add your own API key to chat online with Gemini, OpenAI, Claude, Groq, OpenRouter, DeepSeek, or any OpenAI-compatible server. Keys stay strictly inside your local SQLite database.</p>
+
+                    <div class="upload-key-banner">
+                        <div>
+                            <div class="row-title">Upload API Key File (<code>.txt</code>, <code>.env</code>, <code>.json</code>)</div>
+                            <div class="row-sub">Auto-detects <code>GEMINI_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>AIza...</code>, <code>sk-ant-...</code>, <code>gsk_...</code>, etc.</div>
+                        </div>
+                        <button class="upload-wallpaper-btn" id="btnUploadKeyFile" style="flex:0 0 auto;">📁 Upload Key File</button>
+                        <input type="file" id="apiKeyFileInput" accept=".txt,.env,.json" style="display:none;">
+                    </div>
+
+                    <div id="onlineProvidersList" style="display:flex;flex-direction:column;gap:10px;"></div>
+                </div>
+
+                <!-- Engine & Quant Lab -->
+                <div class="settings-pane" id="pane-engine-lab">
+                    <h3>🧬 Engine Tuning, Quant Lab &amp; SSD Streaming</h3>
+                    <p class="pane-desc">All optimizations are 100% unlocked free under MIT: Dense/MoE offloading, asymmetric KV compression, UD-* dynamic quant routing, cached auto-imatrix, Speculative Decoding, Prompt Caching, Dual-GPU split, and Local OpenAI API.</p>
+
+                    <div class="field-grid-2">
+                        <div class="settings-group">
+                            <label for="setCtx">Default Context Window (<code>n_ctx</code>)</label>
+                            <select id="setCtx" class="settings-select">
+                                <option value="2048">2048 tokens</option>
+                                <option value="4096" selected>4096 tokens (Recommended)</option>
+                                <option value="8192">8192 tokens</option>
+                                <option value="16384">16384 tokens</option>
+                            </select>
+                        </div>
+                        <div class="settings-group">
+                            <label for="setKvType">KV Cache Quantization</label>
+                            <select id="setKvType" class="settings-select">
+                                <option value="q8_0" selected>q8_0 (Balanced)</option>
+                                <option value="q8_0/q4_0">q8_0 / q4_0 (Asymmetric)</option>
+                                <option value="q4_0">q4_0 (Max RAM Savings)</option>
+                                <option value="f16">f16 (Uncompressed)</option>
+                            </select>
+                        </div>
+                        <div class="settings-group">
+                            <label for="setKvQualityMode">KV Quality Guard</label>
+                            <select id="setKvQualityMode" class="settings-select">
+                                <option value="balanced" selected>Balanced</option>
+                                <option value="precision">Precision (No V q4_0 drop)</option>
+                                <option value="aggressive">Aggressive (Low RAM)</option>
+                            </select>
+                        </div>
+                        <div class="settings-group">
+                            <label for="setSpeculativeMode">Speculative Decoding</label>
+                            <select id="setSpeculativeMode" class="settings-select">
+                                <option value="auto" selected>Auto (Match local draft)</option>
+                                <option value="off">Off</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <label for="setTensorSplit">Dual-GPU Split (<code>--tensor-split</code>, optional)</label>
+                        <input type="text" id="setTensorSplit" class="settings-input" placeholder="e.g. 0.7,0.3 (blank = auto)">
+                    </div>
+
+                    <div class="provider-actions">
+                        <button class="upload-wallpaper-btn" id="btnSaveEngineSettings" style="flex:0 0 auto;">Save Engine Settings</button>
+                        <button class="reset-wallpaper-btn" id="btnToggleApiServer">Local OpenAI API (:8080): <span id="apiServerLabel">Off</span></button>
+                        <button class="reset-wallpaper-btn" id="btnClearPromptCache">Clear Prompt Cache</button>
+                    </div>
+
+                    <div class="policy-box" style="margin-top:4px;">
+                        <div class="row-title">Local Quantization Lab (GGUF / HF Dir → IQ2/IQ3/UD-*)</div>
+                        <div class="field-grid-2">
+                            <input type="text" id="qSourcePath" class="settings-input" placeholder="Path to .gguf or HF folder">
+                            <select id="qTargetQuant" class="settings-select">
+                                <option value="IQ3_M" selected>IQ3_M (Balanced)</option>
+                                <option value="UD-IQ3_M">UD-IQ3_M (Dynamic)</option>
+                                <option value="IQ3_XS">IQ3_XS</option>
+                                <option value="IQ2_M">IQ2_M (Ultra-compact)</option>
+                                <option value="Q4_K_M">Q4_K_M (High quality)</option>
+                            </select>
+                            <input type="text" id="qImatrixPath" class="settings-input" placeholder="Optional .imatrix path">
+                            <input type="text" id="qCorpusPath" class="settings-input" placeholder="Optional calibration .txt">
+                            <input type="number" id="qTargetSizeMb" class="settings-input" placeholder="Target MB (0 = auto)" value="0">
+                            <input type="number" id="qMaxBuf" class="settings-input" placeholder="Max buffer MB" value="2048">
+                        </div>
+                        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;">
+                            <label><input type="checkbox" id="qDeleteFp16" checked> Delete temp FP16</label>
+                            <label><input type="checkbox" id="qPreserveQuality" checked> Mixed-precision tensor protection</label>
+                            <label><input type="checkbox" id="qAutoImatrix" checked> Cached auto-imatrix</label>
+                        </div>
+                        <div id="quantSafetyNotice" style="font-size:11.5px;"></div>
+                        <div class="provider-actions">
+                            <button class="upload-wallpaper-btn" id="btnStartQuant" style="flex:0 0 auto;">🚀 Start Quantization Job</button>
+                            <button class="reset-wallpaper-btn" id="btnShardLayers">Shard GGUF → .elzpack (SSD Stream)</button>
+                        </div>
+                        <div id="quantJobsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+                    </div>
+                </div>
+
+                <!-- Language -->
+                <div class="settings-pane" id="pane-language">
+                    <h3>🌐 Language &amp; Voice</h3>
+                    <div class="settings-group">
+                        <label for="appLanguageSelect">Interface Language</label>
+                        <select id="appLanguageSelect" class="settings-select">
+                            <option value="en-US">English (US)</option><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी (Hindi)</option><option value="kn-IN">ಕನ್ನಡ (Kannada)</option>
+                        </select>
+                    </div>
+                    <div class="settings-group">
+                        <label for="voiceLanguageSelect">Voice Dictation Language</label>
+                        <select id="voiceLanguageSelect" class="settings-select">
+                            <option value="en-IN">English (India — en-IN)</option><option value="en-US">English (US — en-US)</option><option value="hi-IN">Hindi (hi-IN)</option><option value="kn-IN">Kannada (kn-IN)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Time Management -->
+                <div class="settings-pane" id="pane-time-management">
+                    <h3>⏱️ Time Management &amp; Wellbeing</h3>
+                    <div class="time-stats-banner">
+                        <div class="time-stat-box"><span class="ts-label">Current Session Uptime</span><span class="ts-value" id="liveSessionTimer">00m 00s</span></div>
+                        <div class="time-stat-box"><span class="ts-label">Daily Focus Goal</span><span class="ts-value" id="dailyGoalDisplay">180 mins</span></div>
+                    </div>
+                    <div class="settings-group">
+                        <label for="dailyLimitSlider">Daily Focus Target: <span id="dailyLimitVal">180 mins</span></label>
+                        <input type="range" id="dailyLimitSlider" min="30" max="480" step="15" value="180">
+                    </div>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Break Reminder</div><div class="row-sub">Gentle reminder to rest your eyes during long sessions</div></div>
+                        <input type="checkbox" id="chkBreakReminder" class="toggle-switch" checked>
+                    </div>
+                </div>
+
+                <!-- Notification -->
+                <div class="settings-pane" id="pane-notification">
+                    <h3>🔔 Notifications</h3>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Download &amp; Engine Alerts</div><div class="row-sub">Notify when downloads complete or hardware guard trips</div></div>
+                        <input type="checkbox" id="chkNotifyCompletion" class="toggle-switch" checked>
+                    </div>
+                </div>
+
+                <!-- Open Source License -->
+                <div class="settings-pane" id="pane-license">
+                    <h3>✨ Free &amp; Open Source (MIT License)</h3>
+                    <div class="pro-license-banner">
+                        <div class="pro-badge-pill">100% FREE FOREVER</div>
+                        <h4>Elzaine AI v0.0.4 — Every Feature Unlocked</h4>
+                        <div class="pro-grid">
+                            <div><span>License:</span><strong>MIT License</strong></div>
+                            <div><span>Paywalls / Keys:</span><strong>None ($0 Forever)</strong></div>
+                            <div><span>Offline Engine:</span><strong>llama.cpp + SSD Stream</strong></div>
+                            <div><span>Online AI:</span><strong>Optional BYOK APIs</strong></div>
+                        </div>
+                    </div>
+                    <div class="policy-box">
+                        <p>Source code &amp; releases: <a href="https://github.com/dhanrajnaik10-max/elzaine-ai" target="_blank" rel="noopener" style="color:#60a5fa;">github.com/dhanrajnaik10-max/elzaine-ai</a></p>
+                    </div>
+                </div>
+
+                <!-- Manage History -->
+                <div class="settings-pane" id="pane-manage-history">
+                    <h3>⟲ Manage Chat History</h3>
+                    <div class="settings-row-card">
+                        <div><div class="row-title">Auto-Save Chat History Locally</div><div class="row-sub">Saved inside your local SQLite database (<code>elzaine.db</code>)</div></div>
+                        <input type="checkbox" id="chkAutoSaveHistory" class="toggle-switch" checked>
+                    </div>
+                    <div class="info-grid-card"><div class="info-line"><span>Saved Messages:</span><strong id="histCountBadge">0</strong></div></div>
+                    <div class="settings-history-preview" id="settingsHistoryPreview"></div>
+                    <button class="danger-action-btn" id="btnClearHistory">🗑️ Clear All Saved Chat History</button>
+                </div>
+
+                <!-- Your Data -->
+                <div class="settings-pane" id="pane-your-data">
+                    <h3>🗄️ Your Data &amp; Runtime Vault</h3>
+                    <pre class="code-preview" id="vaultSummaryBox">Loading vault summary...</pre>
+                    <div class="provider-actions">
+                        <button class="upload-wallpaper-btn" id="btnExportData" style="flex:0 0 auto;">📥 Export Non-Secret Data (.JSON)</button>
+                        <button class="reset-wallpaper-btn" id="btnRefreshVault">Refresh Status</button>
+                    </div>
+                </div>
+
+                <!-- Your Models -->
+                <div class="settings-pane" id="pane-your-models">
+                    <h3>📦 Your Downloaded Models</h3>
+                    <div class="settings-models-list" id="settingsModelsList" style="max-height:420px;"></div>
+                </div>
+
+                <!-- Help & Privacy -->
+                <div class="settings-pane" id="pane-help-policy">
+                    <h3>🛡️ Help &amp; Privacy Architecture</h3>
+                    <div class="policy-box">
+                        <p><b>Offline Mode (default):</b> Prompts, files, and chats stay 100% on your PC and run locally via bundled <code>llama-server</code>. Zero telemetry, zero accounts.</p>
+                        <p><b>Online Mode (optional BYOK):</b> Only activates when you select an online provider in the prompt bar and add your own API key. Keys stay strictly inside your local SQLite database and are sent only to the provider you chose.</p>
+                    </div>
+                </div>
+
+                <!-- Terms & Safety -->
+                <div class="settings-pane" id="pane-service-terms">
+                    <h3>📜 Service Terms &amp; Hardware Safety Notice</h3>
+                    <div class="policy-box">
+                        <p>Elzaine AI is provided AS IS under the MIT License without warranty. Hard safety blocks remain active to protect your OS from critically low disk (&lt;2.0 GB free) and direct physical memory overloads beyond system RAM + VRAM.</p>
+                        <p>Large models and SSD Layer Streaming can generate sustained CPU/GPU/NVMe load; monitor laptop thermals and battery health. Contact: <b>elzaineai@gmail.com</b> • Jurisdiction: <b>Bengaluru, Karnataka, India</b>.</p>
+                    </div>
+                    <button class="reset-wallpaper-btn" id="btnOpenTermsModal" style="align-self:flex-start;">View Full Safety Notice</button>
+                </div>
+
+                <!-- Feedback -->
+                <div class="settings-pane" id="pane-send-feedback">
+                    <h3>💬 Send Feedback (Stored Locally)</h3>
+                    <div class="settings-group"><label>Category</label><select id="fbCategorySelect" class="settings-select"><option value="ui">UI Design</option><option value="models">Model Downloader</option><option value="online">Online AI / API Keys</option><option value="engine">Engine / Quant Lab</option></select></div>
+                    <div class="settings-group"><label>Rating</label><select id="fbRatingSelect" class="settings-select"><option value="5">⭐⭐⭐⭐⭐ (5/5)</option><option value="4">⭐⭐⭐⭐ (4/5)</option><option value="3">⭐⭐⭐ (3/5)</option></select></div>
+                    <div class="settings-group"><label>Message</label><textarea id="fbMessageInput" class="settings-textarea" rows="3" placeholder="Your feedback or notes..."></textarea></div>
+                    <button class="gmail-signin-btn" id="btnSubmitFeedback">Save Feedback</button>
+                    <div class="email-feedback-text ok" id="fbStatusMsg"></div>
+                </div>
+
+                <!-- About -->
+                <div class="settings-pane" id="pane-about">
+                    <h3>ℹ️ About Elzaine AI</h3>
+                    <div class="about-hero-card">
+                        <div class="startup-brand" style="font-size:24px;font-weight:800;">✦ ᴇʟᴢᴀɪɴᴇ ✦</div>
+                        <div class="version-pill" id="aboutVersionPill">v0.0.4 • Free &amp; Open Source (MIT)</div>
+                        <p class="pane-desc" style="text-align:center;max-width:420px;">Python 3.12 • pywebview • SQLite • 1 Hz WebSocket telemetry • llama.cpp offline engine • Optional BYOK cloud router.</p>
+                    </div>
+                </div>
+            </section>
+        </div>
     </div>
 
-    <div class="license-card" id="licenseCard">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:12.5px;" id="licenseTierTitle">Free &amp; Open Source</strong>
-        <span class="badge badge-ok" id="licenseTierBadge">MIT</span>
-      </div>
-      <div style="font-size:11px;color:var(--text-muted);" id="licenseTierSub">
-        Every feature is unlocked free for everyone—no keys or subscriptions.
-      </div>
-      <a class="btn btn-sm" href="https://github.com/dhanrajnaik10-max/elzaine-ai" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;">View on GitHub</a>
+    <!-- Pre-Flight RAM/VRAM Guard Modal -->
+    <div class="modal-overlay" id="preflightModal">
+        <div class="sub-modal-card">
+            <div class="sub-modal-head">
+                <strong>🛡️ Pre-Flight Memory &amp; Safety Check</strong>
+                <button class="close-sidebar-btn" data-close="preflightModal">×</button>
+            </div>
+            <div class="sub-modal-body" id="preflightBody"></div>
+            <div class="sub-modal-foot">
+                <button class="reset-wallpaper-btn" data-close="preflightModal">Cancel</button>
+                <button class="upload-wallpaper-btn" id="btnAutoCompress" style="display:none;flex:0 0 auto;">Auto-Compress &amp; Load</button>
+                <button class="upload-wallpaper-btn" id="btnStreamFromSsd" style="display:none;flex:0 0 auto;">Stream from SSD</button>
+                <button class="danger-action-btn" id="btnForceLoad" style="display:none;">Load Anyway</button>
+            </div>
+        </div>
     </div>
-  </aside>
 
-  <!-- Main Workspace -->
-  <main class="main-area">
-    <header class="topbar">
-      <div class="telemetry-strip" id="telemetryStrip">
-        <span class="ws-dot" id="wsDot" title="1 Hz WebSocket telemetry"></span>
-        <span class="tele-item">CPU <b id="tCpu">--%</b> <span id="tFreq"></span></span>
-        <span class="tele-item">RAM <b id="tRam">--/-- GB</b></span>
-        <span class="tele-item">Safe <b id="tSafe">-- GB</b></span>
-        <span class="tele-item">GPU <b id="tGpu">--</b></span>
-        <span class="tele-item">Net <b id="tNet">0 KB/s</b></span>
-        <span class="tele-item">RSS <b id="tRss">-- MB</b></span>
-      </div>
-      <div class="topbar-actions">
-        <button class="btn btn-danger btn-sm" id="btnStopModel" style="display:none;">Stop Model</button>
-        <button class="btn btn-sm" id="btnPreflight">RAM Guard</button>
-        <button class="btn btn-primary btn-sm" id="btnTopCatalog">Browse Models</button>
-      </div>
-    </header>
-
-    <section class="chat-wrap" id="chatWrap">
-      <div class="hero" id="heroState">
-        <picture>
-          <source srcset="logo.webp" type="image/webp" />
-          <img src="logo.png" alt="Elzaine AI" />
-        </picture>
-        <h1>Private Local AI — Free for Everyone</h1>
-        <p>
-          100% offline inference powered by managed <b>llama-server</b>, real-time KV-cache
-          compression, Dense/MoE offloading, SSD Layer Streaming, and live 1 Hz hardware telemetry.
-        </p>
-        <div class="pill-row">
-          <span class="info-pill">All Features Unlocked</span>
-          <span class="info-pill">SQLite Storage</span>
-          <span class="info-pill">HF ?blobs=true Smart Quants</span>
-          <span class="info-pill">Zero Data Leaves Device</span>
+    <!-- Device Capability Alert Modal -->
+    <div class="modal-overlay" id="deviceAlertModal">
+        <div class="sub-modal-card">
+            <div class="sub-modal-head">
+                <strong id="deviceAlertHeadline">Device Warning</strong>
+                <button class="close-sidebar-btn" data-close="deviceAlertModal">×</button>
+            </div>
+            <div class="sub-modal-body">
+                <div id="deviceAlertBody"></div>
+                <div id="deviceAlertAlts"></div>
+            </div>
+            <div class="sub-modal-foot">
+                <button class="reset-wallpaper-btn" data-close="deviceAlertModal">Close</button>
+                <button class="danger-action-btn" id="btnForceDownload">Download Anyway</button>
+            </div>
         </div>
-      </div>
-    </section>
-
-    <div class="composer-area">
-      <div class="composer-box">
-        <textarea id="promptInput" placeholder="Ask your local model anything... (Enter to send, Shift+Enter for newline)"></textarea>
-        <div class="composer-toolbar">
-          <div class="composer-controls">
-            <select id="modelSelect" title="Select local model">
-              <option value="">No model loaded</option>
-            </select>
-            <button class="btn btn-sm" id="btnLoadSelected">Load</button>
-            <select id="professionSelect" title="System Persona">
-              <option value="general">General</option>
-              <option value="engineer">Engineer</option>
-              <option value="student">Student</option>
-              <option value="medical">Medical</option>
-              <option value="law">Law</option>
-              <option value="finance">Finance</option>
-            </select>
-            <select id="ctxSelect" title="Context window">
-              <option value="2048">2K ctx</option>
-              <option value="4096" selected>4K ctx</option>
-              <option value="8192">8K ctx</option>
-            </select>
-            <select id="kvSelect" title="KV Cache quantization">
-              <option value="q8_0" selected>KV q8_0</option>
-              <option value="q4_0">KV q4_0</option>
-              <option value="f16">KV f16</option>
-            </select>
-          </div>
-          <button class="btn btn-primary" id="btnSend">Send</button>
-        </div>
-      </div>
     </div>
-  </main>
 
-  <!-- Right Slide-Over Catalog Drawer -->
-  <aside class="drawer" id="catalogDrawer">
-    <div class="drawer-header">
-      <div>
-        <strong>Model Explorer</strong>
-        <div style="font-size:11px;color:var(--text-muted);">Curated Taxonomy + Live Hugging Face ?blobs=true</div>
-      </div>
-      <button class="btn btn-sm" id="btnCloseCatalog">✕</button>
+    <!-- First-Launch Safety & Terms Modal -->
+    <div class="modal-overlay" id="termsModal">
+        <div class="sub-modal-card">
+            <div class="sub-modal-head">
+                <strong>📜 Hardware Safety Notice &amp; MIT Terms</strong>
+            </div>
+            <div class="sub-modal-body">
+                <p>Elzaine AI is <b>100% free and open source (MIT)</b>. Offline mode keeps everything on your PC; optional Online mode sends prompts only to the API provider you pick using your own key.</p>
+                <p>Hard OS/hardware safety blocks stay enabled to protect your system from &lt;2.0 GB free disk and severe direct RAM overload. Monitor thermals when running large models or SSD Layer Streaming.</p>
+                <p style="font-size:12px;color:#9aa0a6;">Contact: elzaineai@gmail.com • Governing jurisdiction: Bengaluru, Karnataka, India.</p>
+            </div>
+            <div class="sub-modal-foot">
+                <button class="gmail-signin-btn" id="btnAcceptTerms">I Understand &amp; Continue</button>
+            </div>
+        </div>
     </div>
-    <div class="drawer-search">
-      <input type="text" id="hfSearchInput" placeholder="Search Hugging Face GGUF (e.g. qwen3, llama, mistral)..." />
-      <button class="btn btn-primary btn-sm" id="btnHfSearch">Search</button>
-    </div>
-    <div class="tier-tabs" id="tierTabs">
-      <button class="tier-tab active" data-tier="All">All</button>
-      <button class="tier-tab" data-tier="School">School</button>
-      <button class="tier-tab" data-tier="Undergraduate">Undergraduate</button>
-      <button class="tier-tab" data-tier="Post Graduate">Post Graduate</button>
-      <button class="tier-tab" data-tier="Work">Work</button>
-      <button class="tier-tab" data-tier="Enterprise">Enterprise</button>
-      <button class="tier-tab" data-tier="Industry">Industry</button>
-      <button class="tier-tab" data-tier="Live">HF Live</button>
-    </div>
-    <div class="drawer-body" id="catalogList"></div>
-  </aside>
 
-  <!-- Pre-Flight RAM Optimizer Modal -->
-  <div class="modal-backdrop" id="preflightModal">
-    <div class="modal">
-      <div class="modal-head">
-        <h2>Pre-Flight RAM Optimizer</h2>
-        <button class="btn btn-sm" data-close="preflightModal">✕</button>
-      </div>
-      <div id="preflightBody"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button class="btn btn-primary" id="btnAutoCompress" style="display:none;">
-          Auto-Compress Context &amp; KV Cache
-        </button>
-        <button class="btn" id="btnStreamFromSsd" style="display:none;border-color:rgba(168,85,247,0.55);color:#e9d5ff;">
-          Stream from SSD (Low RAM, Slower)
-        </button>
-        <button class="btn" id="btnForceLoad" style="display:none;">Load Anyway</button>
-        <button class="btn" data-close="preflightModal">Close</button>
-      </div>
-    </div>
-  </div>
+    <input type="file" id="fileUploader" style="display:none;" multiple accept=".txt,.md,.py,.js,.ts,.json,.csv,.html,.css,.log,.yaml,.yml,.xml,.sql,.c,.cpp,.h,.rs,.go">
+    <div class="elz-toast" id="toast"></div>
 
-  <!-- Device Cannot Handle Model Alert Modal -->
-  <div class="modal-backdrop" id="deviceAlertModal">
-    <div class="modal" style="border-color:rgba(248,113,113,0.55);">
-      <div class="modal-head">
-        <h2 style="color:var(--accent-red);" id="deviceAlertHeadline">Device Cannot Handle This Model</h2>
-        <button class="btn btn-sm" data-close="deviceAlertModal">✕</button>
-      </div>
-      <div id="deviceAlertBody"></div>
-      <div id="deviceAlertAlts"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button class="btn btn-danger btn-sm" id="btnForceDownload">Download Anyway (Not Recommended)</button>
-        <button class="btn btn-primary" data-close="deviceAlertModal">Cancel &amp; Stay Safe</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Quantization Lab Modal -->
-  <div class="modal-backdrop" id="quantModal">
-    <div class="modal">
-      <div class="modal-head">
-        <h2>Local Quantization &amp; Streaming Lab</h2>
-        <button class="btn btn-sm" data-close="quantModal">✕</button>
-      </div>
-      <div class="model-card-sub" id="quantSafetyNotice">
-        Compress local Safetensors or FP16 GGUF models with memory-capped <code>llama-quantize --max-buffer-size 2048</code>.
-        Mixed-precision protection only targets tensor names actually present in the source GGUF and probes binary flags first.
-      </div>
-      <div class="field-row">
-        <label>Source GGUF or Safetensors Folder Path</label>
-        <input type="text" id="qSourcePath" placeholder="e.g. C:\Models\my-model-f16.gguf" />
-      </div>
-      <div class="field-grid">
-        <div class="field-row">
-          <label>Target Quant Format</label>
-          <select id="qTargetQuant">
-            <option value="Q4_K_M">Q4_K_M (~0.58 GB/B)</option>
-            <option value="IQ4_XS">IQ4_XS (~0.53 GB/B)</option>
-            <option value="IQ3_M" selected>IQ3_M (~0.42 GB/B imatrix)</option>
-            <option value="IQ3_XS">IQ3_XS (~0.38 GB/B imatrix)</option>
-            <option value="IQ2_M">IQ2_M (~0.32 GB/B squeeze)</option>
-            <option value="IQ2_XXS">IQ2_XXS (~0.25 GB/B extreme)</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <label>Max RAM Buffer (MB)</label>
-          <input type="number" id="qMaxBuf" value="2048" min="256" max="8192" />
-        </div>
-      </div>
-      <div class="field-grid">
-        <div class="field-row">
-          <label>Optional imatrix.dat Path</label>
-          <input type="text" id="qImatrixPath" placeholder="Leave blank for auto-imatrix / none" />
-        </div>
-        <div class="field-row">
-          <label>Optional Calibration Corpus (.txt)</label>
-          <input type="text" id="qCorpusPath" placeholder="Blank = built-in multi-domain corpus" />
-        </div>
-      </div>
-      <div class="field-grid">
-        <div class="field-row">
-          <label>Optional Target Size (MB)</label>
-          <input type="number" id="qTargetSizeMb" value="0" min="0" />
-        </div>
-        <div class="field-row" style="justify-content:center;gap:6px;">
-          <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
-            <input type="checkbox" id="qPreserveQuality" checked />
-            Mixed-precision quality boost (+3–10% size)
-          </label>
-          <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
-            <input type="checkbox" id="qAutoImatrix" checked />
-            Auto-calibrate imatrix (adds several min; cached)
-          </label>
-        </div>
-      </div>
-      <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
-        <input type="checkbox" id="qDeleteFp16" checked />
-        Auto-delete intermediate FP16 GGUF after compression
-      </label>
-      <div style="border-top:1px solid var(--border-subtle);padding-top:10px;display:flex;flex-direction:column;gap:6px;">
-        <div class="list-header" style="margin:0;">Town-to-Neighborhood Layer Sharder (<code>.elzpack</code>)</div>
-        <div class="model-card-sub">
-          Splits a huge GGUF into per-layer chunk files on SSD using &lt;10 MB RAM so only 1–2 layers stay resident in memory at once.
-        </div>
-        <div id="shardStatusBox" class="model-card-sub"></div>
-      </div>
-      <div id="quantJobsList" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-        <button class="btn" id="btnShardLayers" style="border-color:rgba(168,85,247,0.5);color:#e9d5ff;">Shard GGUF to Layers</button>
-        <button class="btn btn-primary" id="btnStartQuant">Compress &amp; Run</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Settings & Storage Modal -->
-  <div class="modal-backdrop" id="settingsModal">
-    <div class="modal">
-      <div class="modal-head">
-        <h2>Settings &amp; SQLite Vault</h2>
-        <button class="btn btn-sm" data-close="settingsModal">✕</button>
-      </div>
-      <div class="field-grid">
-        <div class="field-row">
-          <label>Default Context Size</label>
-          <select id="setCtx">
-            <option value="2048">2048</option>
-            <option value="4096">4096 (Recommended 8GB VRAM)</option>
-            <option value="8192">8192</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <label>Dual-GPU Tensor Split</label>
-          <input type="text" id="setTensorSplit" placeholder="e.g. 0.6,0.4" />
-        </div>
-      </div>
-      <div class="field-grid">
-        <div class="field-row">
-          <label>KV Cache Quality Mode</label>
-          <select id="setKvQualityMode">
-            <option value="balanced">Balanced (q8/q4 ladder ≤8K ctx)</option>
-            <option value="precision">Precision (keep q8_0/q8_0)</option>
-            <option value="max_ram_save">Max RAM Save (prefer q4_0)</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <label>Speculative Draft Mode</label>
-          <select id="setSpeculativeMode">
-            <option value="auto">Auto (only when spare VRAM ≥1 GB)</option>
-            <option value="off">Off</option>
-          </select>
-        </div>
-      </div>
-      <div class="code-preview" id="vaultSummaryBox">Loading SQLite vault info...</div>
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-danger btn-sm" id="btnClearHistory">Clear Chat History</button>
-          <button class="btn btn-sm" id="btnClearPromptCache">Clear Prompt Cache</button>
-          <button class="btn btn-sm" id="btnViewTerms">Terms &amp; Safety</button>
-        </div>
-        <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- One-Time Offline Terms of Use & Safety Disclaimer Modal -->
-  <div class="modal-backdrop" id="termsModal">
-    <div class="modal" style="max-width:560px;border-color:rgba(99,102,241,0.5);">
-      <div class="modal-head">
-        <h2>Terms of Use &amp; Hardware Safety Notice</h2>
-      </div>
-      <div style="font-size:12.5px;color:var(--text-muted);line-height:1.55;display:flex;flex-direction:column;gap:8px;">
-        <p>Elzaine AI is <b>100% free and open source (MIT License)</b>. It runs neural networks locally on your CPU, GPU, RAM, and SSD, which causes sustained heat, fan noise, and storage activity similar to gaming or rendering.</p>
-        <p><b>Built-in Hard Safety Blocks:</b> To protect system stability, Elzaine blocks critically low OS disk (&lt;2.0 GB free), direct in-memory loads far above physical usable RAM+VRAM, physically impossible streaming (where ~2 layers exceed RAM), and heavy FP16 conversions on ≤16 GB RAM.</p>
-        <p><b>"AS IS" Disclaimer:</b> Provided "AS IS" without warranties. You remain responsible for proper cooling, healthy PSU/battery hardware, saving open work in other apps, and third-party Hugging Face model licenses. See <code>TERMS.md</code> in the app folder for full details.</p>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
-        <button class="btn btn-primary" id="btnAcceptTerms">I Understand &amp; Accept</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="toast" id="toast"></div>
-  <script src="app.js"></script>
+    <script src="app.js"></script>
 </body>
 </html>
