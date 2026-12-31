@@ -206,10 +206,7 @@
       </div>
       <div class="model-card-sub" id="quantSafetyNotice">
         Compress local Safetensors or FP16 GGUF models with memory-capped <code>llama-quantize --max-buffer-size 2048</code>.
-        For <code>IQ2</code>/<code>IQ3</code> targets, Elzaine auto-applies mixed-precision <code>--tensor-type</code> protection
-        (<code>token_embd</code>, <code>output</code>, <code>attn_v</code> at <code>Q6_K</code>; MoE <code>ffn_gate_inp</code> at <code>Q8_0</code>)
-        and uses the built-in <code>calibration_sample.txt</code> corpus when <code>llama-imatrix</code> is installed.
-        Intermediate FP16 files are auto-deleted after compression.
+        Mixed-precision protection only targets tensor names actually present in the source GGUF and probes binary flags first.
       </div>
       <div class="field-row">
         <label>Source GGUF or Safetensors Folder Path</label>
@@ -235,11 +232,27 @@
       <div class="field-grid">
         <div class="field-row">
           <label>Optional imatrix.dat Path</label>
-          <input type="text" id="qImatrixPath" placeholder="Blank = built-in corpus if llama-imatrix present" />
+          <input type="text" id="qImatrixPath" placeholder="Leave blank for auto-imatrix / none" />
         </div>
+        <div class="field-row">
+          <label>Optional Calibration Corpus (.txt)</label>
+          <input type="text" id="qCorpusPath" placeholder="Blank = built-in multi-domain corpus" />
+        </div>
+      </div>
+      <div class="field-grid">
         <div class="field-row">
           <label>Optional Target Size (MB)</label>
           <input type="number" id="qTargetSizeMb" value="0" min="0" />
+        </div>
+        <div class="field-row" style="justify-content:center;gap:6px;">
+          <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
+            <input type="checkbox" id="qPreserveQuality" checked />
+            Mixed-precision quality boost (+3–10% size)
+          </label>
+          <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
+            <input type="checkbox" id="qAutoImatrix" checked />
+            Auto-calibrate imatrix (adds several min; cached)
+          </label>
         </div>
       </div>
       <label style="font-size:12px;display:flex;gap:8px;align-items:center;">
@@ -305,9 +318,29 @@
           <input type="text" id="setTensorSplit" placeholder="e.g. 0.6,0.4" />
         </div>
       </div>
+      <div class="field-grid">
+        <div class="field-row">
+          <label>KV Cache Quality Mode (Pro)</label>
+          <select id="setKvQualityMode">
+            <option value="balanced">Balanced (q8/q4 ladder ≤8K ctx)</option>
+            <option value="precision">Precision (keep q8_0/q8_0)</option>
+            <option value="max_ram_save">Max RAM Save (prefer q4_0)</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Speculative Draft Mode (Pro)</label>
+          <select id="setSpeculativeMode">
+            <option value="auto">Auto (only when spare VRAM ≥1 GB)</option>
+            <option value="off">Off</option>
+          </select>
+        </div>
+      </div>
       <div class="code-preview" id="vaultSummaryBox">Loading SQLite vault info...</div>
-      <div style="display:flex;justify-content:space-between;gap:8px;">
-        <button class="btn btn-danger btn-sm" id="btnClearHistory">Clear Chat History</button>
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-danger btn-sm" id="btnClearHistory">Clear Chat History</button>
+          <button class="btn btn-sm" id="btnClearPromptCache">Clear Prompt Cache</button>
+        </div>
         <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
       </div>
     </div>

@@ -234,6 +234,9 @@ class ElzaineDesktopAPI:
         target_bpw: float = 0.0,
         delete_intermediate_fp16: bool = True,
         max_buffer_mb: int = 2048,
+        preserve_quality: bool = True,
+        auto_imatrix: bool = True,
+        corpus_path: str = "",
     ) -> Dict[str, Any]:
         return self.engine.start_quantization_job(
             source_path=source_path,
@@ -243,10 +246,20 @@ class ElzaineDesktopAPI:
             target_bpw=target_bpw,
             delete_intermediate_fp16=delete_intermediate_fp16,
             max_buffer_mb=max_buffer_mb,
+            preserve_quality=preserve_quality,
+            auto_imatrix=auto_imatrix,
+            corpus_path=corpus_path,
         )
 
     def get_quantization_jobs(self) -> List[Dict[str, Any]]:
         return self.engine.get_quantization_jobs()
+
+    def get_runtime_status(self) -> Dict[str, Any]:
+        return self.engine.get_runtime_status()
+
+    def clear_prompt_cache(self) -> Dict[str, Any]:
+        from core.engine import clear_prompt_cache
+        return clear_prompt_cache()
 
     def toggle_openai_api_server(self, enable: bool, port: int = 8080) -> Dict[str, Any]:
         return self.engine.toggle_openai_api_server(enable=enable, port=port)
@@ -262,10 +275,13 @@ class ElzaineDesktopAPI:
         return {"success": True}
 
     def get_vault_summary(self) -> Dict[str, Any]:
+        from core.engine import get_prompt_cache_size_mb
         summary = self.db.get_summary_counts()
         summary["models_dir"] = str(MODELS_DIR)
         summary["data_dir"] = str(DATA_DIR)
         summary["app_rss_mb"] = ElzaineCompatibilityEngine.get_app_rss_mb()
+        summary["prompt_cache_mb"] = get_prompt_cache_size_mb()
+        summary["runtime"] = self.engine.get_runtime_status()
         return summary
 
     def shutdown(self) -> None:

@@ -50,12 +50,17 @@ from .gguf_meta import (
     detect_quant_from_filename,
     gguf_to_arch_spec,
     read_gguf_metadata,
+    read_gguf_tensor_names,
     verify_gguf_magic,
 )
-from .licensing import FREE_MAX_PARAM_B, PRO_RECOMMENDED_MAX_PARAM_B
+from .licensing import PRO_RECOMMENDED_MAX_PARAM_B
 
 CALIBRATION_CORPUS_PATH: Path = Path(__file__).resolve().parent / "calibration_sample.txt"
 SLOT_CACHE_DIR: Path = DATA_DIR / "prompt_cache"
+PROMPT_CACHE_MAX_MB: float = 512.0
+PROMPT_CACHE_MAX_AGE_DAYS: int = 14
+_BINARY_FLAG_CACHE: Dict[Tuple[str, float], set[str]] = {}
+_FLAG_TOKEN_RE = re.compile(r"(?:^|[\s,\[])(--?[a-zA-Z0-9][a-zA-Z0-9_-]*)")
 
 logger = logging.getLogger("elzaine.engine")
 
@@ -92,6 +97,116 @@ def _find_binary(name: str) -> Optional[Path]:
         if found:
             return Path(found)
     return None
+
+
+def probe_binary_flags(binary_path: Optional[Path]) -> Optional[set[str]]:
+    """
+    Runs `<binary> --help` once (cached by path + mtime) to discover supported CLI
+    flags so older llama.cpp builds never crash on newer flags like -ot or --slot-save-path.
+    Returns None if the binary cannot be probed.
+    """
+    if binary_path is None or not binary_path.is_file():
+        return None
+    try:
+        key = (str(binary_path.resolve()), binary_path.stat().st_mtime)
+    except OSError:
+        return None
+    if key in _BINARY_FLAG_CACHE:
+        return _BINARY_FLAG_CACHE[key]
+    try:
+        proc = subprocess.run(
+            [str(binary_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            check=False,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        flags = set(_FLAG_TOKEN_RE.findall(out))
+        if flags:
+            _BINARY_FLAG_CACHE[key] = flags
+            return flags
+    except Exception as err:
+        logger.debug("Could not probe flags for %s: %s", binary_path, err)
+    return None
+
+
+def _strip_cli_flags(flags: List[str], banned: set[str]) -> List[str]:
+    """Removes banned flags (and their single following value, if non-flag) from a CLI list."""
+    out: List[str] = []
+    i = 0
+    while i < len(flags):
+        tok = flags[i]
+        if tok in banned:
+            if i + 1 < len(flags) and not flags[i + 1].startswith("-"):
+                i += 2
+            else:
+                i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def get_prompt_cache_size_mb() -> float:
+    """Returns total size in MB of persistent llama-server slot cache files."""
+    if not SLOT_CACHE_DIR.is_dir():
+        return 0.0
+    total = sum(f.stat().st_size for f in SLOT_CACHE_DIR.rglob("*") if f.is_file())
+    return round(total / BYTES_PER_MB, 2)
+
+
+def prune_prompt_cache(
+    max_mb: float = PROMPT_CACHE_MAX_MB,
+    max_age_days: int = PROMPT_CACHE_MAX_AGE_DAYS,
+) -> Dict[str, Any]:
+    """Removes expired or LRU prompt cache files so data/prompt_cache never bloats SSD."""
+    if not SLOT_CACHE_DIR.is_dir():
+        return {"removed": 0, "remaining_mb": 0.0}
+    now = time.time()
+    cutoff = now - (max(1, int(max_age_days)) * 86400)
+    files: List[Tuple[float, int, Path]] = []
+    removed = 0
+    for f in SLOT_CACHE_DIR.rglob("*"):
+        if not f.is_file():
+            continue
+        try:
+            st = f.stat()
+            if st.st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+                removed += 1
+            else:
+                files.append((st.st_mtime, st.st_size, f))
+        except OSError:
+            continue
+    # Evict oldest-first until total <= max_mb
+    total_bytes = sum(sz for _, sz, _ in files)
+    limit_bytes = int(max(0.0, float(max_mb)) * BYTES_PER_MB)
+    for _mtime, sz, f in sorted(files, key=lambda x: x[0]):
+        if total_bytes <= limit_bytes:
+            break
+        try:
+            f.unlink(missing_ok=True)
+            total_bytes -= sz
+            removed += 1
+        except OSError:
+            continue
+    return {"removed": removed, "remaining_mb": round(max(0, total_bytes) / BYTES_PER_MB, 2)}
+
+
+def clear_prompt_cache() -> Dict[str, Any]:
+    """Deletes all saved prompt slot cache files immediately."""
+    if not SLOT_CACHE_DIR.is_dir():
+        return {"success": True, "removed": 0, "remaining_mb": 0.0}
+    removed = 0
+    for f in SLOT_CACHE_DIR.rglob("*"):
+        if f.is_file():
+            try:
+                f.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+    return {"success": True, "removed": removed, "remaining_mb": get_prompt_cache_size_mb()}
 
 
 def _estimate_param_b(text: str) -> float:
@@ -160,6 +275,7 @@ class ElzaineInferenceEngine:
 
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
         self._restore_partial_downloads()
+        prune_prompt_cache()
         atexit.register(self.shutdown)
 
     def _is_pro(self) -> bool:
@@ -334,6 +450,7 @@ class ElzaineInferenceEngine:
             is_moe = bool(hdr.get("is_moe") or meta_row.get("is_moe"))
             spec = gguf_to_arch_spec(file_path, fallback_param_b=param_b)
             pf = ElzaineCompatibilityEngine.preflight_check(spec, is_pro=is_pro)
+            fits_free = pf["fits"] if not is_pro else ElzaineCompatibilityEngine.preflight_check(spec, is_pro=False)["fits"]
             models.append(
                 {
                     "name": file_path.name,
@@ -344,15 +461,18 @@ class ElzaineInferenceEngine:
                     "quant": meta_row.get("quant") or detect_quant_from_filename(file_path.name),
                     "param_b": param_b,
                     "param_source": counted["source"],
+                    "uncertain_size": bool(counted.get("uncertain_size", False)),
                     "is_moe": is_moe,
                     "download_allowed": True,
-                    "pro_required": param_b > FREE_MAX_PARAM_B,
-                    "pro_locked": (param_b > FREE_MAX_PARAM_B) and not is_pro,
-                    "run_locked": (param_b > FREE_MAX_PARAM_B) and not is_pro,
+                    "free_runs_natively": bool(fits_free),
+                    "needs_pro_ram_opt": (not is_pro) and (not fits_free),
+                    "pro_required": False,
+                    "pro_locked": False,
+                    "run_locked": (not is_pro) and (not pf["fits"]),
                     "exceeds_pro_recommended": param_b > PRO_RECOMMENDED_MAX_PARAM_B,
                     "status": pf["status"],
                     "message": pf["message"],
-                    "can_run": pf["fits"] and not ((param_b > FREE_MAX_PARAM_B) and not is_pro),
+                    "can_run": bool(pf["fits"]) or is_pro,
                     "on_disk": True,
                     "active": file_path.name == self.active_model_name,
                 }
@@ -371,11 +491,11 @@ class ElzaineInferenceEngine:
                 continue
             sz = float(item["size_gb"])
             pb = float(item.get("param_b", 7.0))
-            if sz > max_weight_gb or (pb > 9.5 and not is_pro):
+            if sz > max_weight_gb:
                 continue
             spec = infer_arch_spec(param_b=pb, weight_gb=sz, name=item["name"], is_moe=bool(item.get("is_moe", False)))
             dc = ElzaineCompatibilityEngine.assess_device_capability(spec, is_pro=is_pro)
-            if dc["alert_level"] in ("compatible", "tight"):
+            if dc["alert_level"] in ("compatible", "tight") and (is_pro or dc["fits_free_unoptimized"]):
                 alts.append({
                     "title": item["title"],
                     "name": item["name"],
@@ -397,17 +517,20 @@ class ElzaineInferenceEngine:
             entry = dict(item)
             param_b = float(entry.get("param_b") or _estimate_param_b(entry["title"] + " " + entry["name"]))
             is_moe = bool(entry.get("is_moe", False))
-            entry["param_b"] = param_b
-            entry["is_moe"] = is_moe
-            entry["download_allowed"] = True
-            entry["pro_required"] = param_b > FREE_MAX_PARAM_B
-            entry["pro_locked"] = (param_b > FREE_MAX_PARAM_B) and not is_pro
-            entry["run_locked"] = (param_b > FREE_MAX_PARAM_B) and not is_pro
-            entry["exceeds_pro_recommended"] = param_b > PRO_RECOMMENDED_MAX_PARAM_B
-            entry["downloaded"] = entry["name"] in downloaded
             spec = infer_arch_spec(param_b=param_b, weight_gb=float(entry["size_gb"]), name=entry["name"], is_moe=is_moe)
             pf = ElzaineCompatibilityEngine.preflight_check(spec, is_pro=is_pro)
             dc = ElzaineCompatibilityEngine.assess_device_capability(spec, disk_needed_gb=float(entry["size_gb"]), is_pro=is_pro)
+            fits_free = bool(dc["fits_free_unoptimized"])
+            entry["param_b"] = param_b
+            entry["is_moe"] = is_moe
+            entry["download_allowed"] = True
+            entry["free_runs_natively"] = fits_free
+            entry["needs_pro_ram_opt"] = (not is_pro) and (not fits_free) and dc["alert_level"] != "unsupported"
+            entry["pro_required"] = False
+            entry["pro_locked"] = False
+            entry["run_locked"] = (not is_pro) and (not pf["fits"])
+            entry["exceeds_pro_recommended"] = param_b > PRO_RECOMMENDED_MAX_PARAM_B
+            entry["downloaded"] = entry["name"] in downloaded
             entry["compatibility"] = dc["status_label"] if not dc["can_handle"] else pf["status"]
             entry["compat_msg"] = dc["summary"] if not dc["can_handle"] else pf["message"]
             entry["alert_level"] = dc["alert_level"]
@@ -450,6 +573,7 @@ class ElzaineInferenceEngine:
                     spec = infer_arch_spec(param_b=param_b, weight_gb=rec["estimated_size_gb"], name=short, is_moe=is_moe)
                     pf = ElzaineCompatibilityEngine.preflight_check(spec, is_pro=is_pro)
                     dc = ElzaineCompatibilityEngine.assess_device_capability(spec, disk_needed_gb=rec["estimated_size_gb"], is_pro=is_pro)
+                    fits_free = bool(dc["fits_free_unoptimized"])
                     results.append(
                         {
                             "category": "Hugging Face Hub Live",
@@ -462,9 +586,11 @@ class ElzaineInferenceEngine:
                             "param_b": param_b,
                             "is_moe": is_moe,
                             "download_allowed": True,
-                            "pro_required": param_b > FREE_MAX_PARAM_B,
-                            "pro_locked": (param_b > FREE_MAX_PARAM_B) and not is_pro,
-                            "run_locked": (param_b > FREE_MAX_PARAM_B) and not is_pro,
+                            "free_runs_natively": fits_free,
+                            "needs_pro_ram_opt": (not is_pro) and (not fits_free) and dc["alert_level"] != "unsupported",
+                            "pro_required": False,
+                            "pro_locked": False,
+                            "run_locked": (not is_pro) and (not pf["fits"]),
                             "exceeds_pro_recommended": param_b > PRO_RECOMMENDED_MAX_PARAM_B,
                             "tier": f"HF Hub • ⬇ {int(repo.get('downloads', 0)):,} • ♥ {int(repo.get('likes', 0)):,}",
                             "compatibility": dc["status_label"] if not dc["can_handle"] else pf["status"],
@@ -534,10 +660,12 @@ class ElzaineInferenceEngine:
                 "alternatives": self._suggest_compatible_alternatives(max_weight_gb=safe_max),
             }
 
-        # Non-blocking warnings: Free/Pro CAN download any model, but warn upfront if it won't run on current setup
-        if param_b > FREE_MAX_PARAM_B and not is_pro:
+        # Non-blocking warnings: Free/Pro CAN download any model, but warn upfront if it won't fit natively
+        if not is_pro and not dc.get("fits_free_unoptimized", False):
             dl_warnings.append(
-                f"{final_title} ({param_b:.0f}B) can be downloaded, but running models >9B requires Elzaine Pro."
+                f"{final_title} ({est_size_gb:.1f} GB download) needs ~{dc['free_unoptimized_required_gb']:.1f} GB "
+                f"unoptimized (F16 KV) vs {dc['live_safe_total_gb']:.1f} GB safe free — running it on this PC "
+                "requires Elzaine Pro RAM optimization (or freeing RAM)."
             )
         if is_pro and param_b > PRO_RECOMMENDED_MAX_PARAM_B:
             dl_warnings.append(
@@ -807,6 +935,9 @@ class ElzaineInferenceEngine:
         target_bpw: float = 0.0,
         delete_intermediate_fp16: bool = True,
         max_buffer_mb: int = 2048,
+        preserve_quality: bool = True,
+        auto_imatrix: bool = True,
+        corpus_path: str = "",
     ) -> Dict[str, Any]:
         if not self._is_pro():
             return {
@@ -819,14 +950,13 @@ class ElzaineInferenceEngine:
         if not src.exists():
             return {"success": False, "message": f"Source path not found: {src}"}
 
-        param_b = _estimate_param_b(src.name)
+        counted = count_gguf_parameters(src, fallback_param_b=_estimate_param_b(src.name)) if src.is_file() else {"param_b": _estimate_param_b(src.name)}
+        param_b = float(counted["param_b"] or _estimate_param_b(src.name))
         if src.is_dir():
-            # Safetensors folder -> check 16 GB RAM Safety Lock before FP16 conversion
             locked, lock_msg = ElzaineCompatibilityEngine.is_fp16_conversion_locked(param_b)
             if locked:
                 return {"success": False, "safety_locked": True, "device_alert": True, "message": lock_msg}
 
-        # Disk headroom alert before generating temporary FP16 GGUF + quantized output
         src_gb = (
             sum(f.stat().st_size for f in src.rglob("*") if f.is_file()) / BYTES_PER_GB
             if src.is_dir()
@@ -851,7 +981,7 @@ class ElzaineInferenceEngine:
                 "success": False,
                 "message": (
                     "llama-quantize binary not found. Place llama.cpp release binaries inside "
-                    f"{LLAMA_CPP_DIR} or add them to PATH."
+                    f"{LLAMA_CPP_DIR} (or run python3 tools/fetch_llama_cpp.py)."
                 ),
             }
 
@@ -872,7 +1002,11 @@ class ElzaineInferenceEngine:
 
         t = threading.Thread(
             target=self._quant_worker,
-            args=(job_id, src, out_path, state_file, quantize_bin, target_quant, imatrix_path, target_size_mb, target_bpw, delete_intermediate_fp16, max_buffer_mb, param_b),
+            args=(
+                job_id, src, out_path, state_file, quantize_bin, target_quant,
+                imatrix_path, target_size_mb, target_bpw, delete_intermediate_fp16,
+                max_buffer_mb, param_b, bool(preserve_quality), bool(auto_imatrix), str(corpus_path or ""),
+            ),
             daemon=True,
         )
         t.start()
@@ -892,6 +1026,9 @@ class ElzaineInferenceEngine:
         delete_fp16: bool,
         max_buffer_mb: int,
         param_b: float,
+        preserve_quality: bool = True,
+        auto_imatrix: bool = True,
+        corpus_path: str = "",
     ) -> None:
         intermediate_fp16: Optional[Path] = None
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -918,81 +1055,118 @@ class ElzaineInferenceEngine:
                     raise RuntimeError(f"Conversion failed: {proc.stderr[-400:]}")
                 gguf_input = intermediate_fp16
 
-            cmd = [str(quantize_bin)]
+            q_flags_supported = probe_binary_flags(quantize_bin)
+            def _q_supports(flag: str) -> bool:
+                return True if q_flags_supported is None else (flag in q_flags_supported)
+
+            base_cmd = [str(quantize_bin)]
+            active_corpus = Path(corpus_path).expanduser().resolve() if corpus_path and Path(corpus_path).expanduser().is_file() else CALIBRATION_CORPUS_PATH
             if imatrix_path and Path(imatrix_path).is_file():
-                cmd.extend(["--imatrix", str(Path(imatrix_path).resolve())])
+                base_cmd.extend(["--imatrix", str(Path(imatrix_path).resolve())])
             elif (
-                CALIBRATION_CORPUS_PATH.is_file()
+                auto_imatrix
+                and active_corpus.is_file()
                 and target_quant.upper().startswith(("IQ2", "IQ3"))
             ):
                 imatrix_bin = _find_binary("llama-imatrix")
                 if imatrix_bin is not None:
-                    auto_imatrix = out_path.with_suffix(".imatrix.dat")
-                    with self._quant.lock:
-                        self._quant.jobs[job_id]["log_tail"] = "Running built-in imatrix calibration corpus..."
-                    im_cmd = [
-                        str(imatrix_bin),
-                        "-m", str(gguf_input),
-                        "-f", str(CALIBRATION_CORPUS_PATH),
-                        "-o", str(auto_imatrix),
-                        "--chunks", "16",
-                    ]
-                    im_proc = subprocess.run(
-                        im_cmd, capture_output=True, text=True, check=False, creationflags=creation_flags
-                    )
-                    if im_proc.returncode == 0 and auto_imatrix.is_file():
-                        cmd.extend(["--imatrix", str(auto_imatrix)])
+                    corpus_hash = _compute_sha256(active_corpus)[:8]
+                    cached_imatrix = MODELS_DIR / f".{gguf_input.stem}.{corpus_hash}.imatrix.dat"
+                    if cached_imatrix.is_file():
+                        base_cmd.extend(["--imatrix", str(cached_imatrix)])
+                        with self._quant.lock:
+                            self._quant.jobs[job_id]["log_tail"] = f"Reusing cached imatrix: {cached_imatrix.name}"
                     else:
-                        logger.warning("Auto llama-imatrix failed (rc=%s); proceeding with mixed-precision only.", im_proc.returncode)
+                        with self._quant.lock:
+                            self._quant.jobs[job_id]["log_tail"] = f"Calibrating imatrix with {active_corpus.name} (may take several minutes)..."
+                        im_cmd = [
+                            str(imatrix_bin),
+                            "-m", str(gguf_input),
+                            "-f", str(active_corpus),
+                            "-o", str(cached_imatrix),
+                            "--chunks", "16",
+                        ]
+                        try:
+                            im_proc = subprocess.run(
+                                im_cmd, capture_output=True, text=True, timeout=600, check=False, creationflags=creation_flags
+                            )
+                            if im_proc.returncode == 0 and cached_imatrix.is_file():
+                                base_cmd.extend(["--imatrix", str(cached_imatrix)])
+                            else:
+                                logger.warning("Auto llama-imatrix failed (rc=%s); proceeding without imatrix.", im_proc.returncode)
+                        except subprocess.TimeoutExpired:
+                            cached_imatrix.unlink(missing_ok=True)
+                            logger.warning("Auto llama-imatrix timed out (>600s); proceeding without imatrix.")
                 else:
                     logger.info(
-                        "Built-in calibration corpus ready at %s (install llama-imatrix to auto-calibrate).",
-                        CALIBRATION_CORPUS_PATH,
+                        "Calibration corpus ready at %s (install llama-imatrix to auto-calibrate).",
+                        active_corpus,
                     )
-            cmd.extend(["--max-buffer-size", str(max(256, int(max_buffer_mb)))])
-            cmd.extend(["--state-file", str(state_file)])
-            # Dynamic mixed-precision recipes: protect token_embd/output/attn_v (+ ffn_gate_inp for MoE)
+
+            if _q_supports("--max-buffer-size"):
+                base_cmd.extend(["--max-buffer-size", str(max(256, int(max_buffer_mb)))])
+            if _q_supports("--state-file"):
+                base_cmd.extend(["--state-file", str(state_file)])
+
             hdr_meta = read_gguf_metadata(gguf_input)
-            mp_flags = ElzaineCompatibilityEngine.get_mixed_precision_flags(
-                target_quant, is_moe=bool(hdr_meta.get("is_moe", False))
-            )
-            if mp_flags:
-                cmd.extend(mp_flags)
-            if target_size_mb > 0:
-                cmd.extend(["--target-size", str(int(target_size_mb))])
-            elif target_bpw > 0:
-                cmd.extend(["--target-bpw", f"{float(target_bpw):.2f}"])
-            cmd.extend([str(gguf_input), str(out_path), target_quant])
+            tensor_names = read_gguf_tensor_names(gguf_input)
+            mp_flags: List[str] = []
+            if preserve_quality and _q_supports("--tensor-type"):
+                mp_flags = ElzaineCompatibilityEngine.get_mixed_precision_flags(
+                    target_quant,
+                    is_moe=bool(hdr_meta.get("is_moe", False)),
+                    available_tensors=tensor_names if tensor_names else None,
+                    preserve_quality=preserve_quality,
+                )
 
-            with self._quant.lock:
-                self._quant.jobs[job_id]["log_tail"] = f"Running: {' '.join(cmd)}"
+            def _build_quant_cmd(extra_flags: List[str]) -> List[str]:
+                c = list(base_cmd) + list(extra_flags)
+                if target_size_mb > 0 and _q_supports("--target-size"):
+                    c.extend(["--target-size", str(int(target_size_mb))])
+                elif target_bpw > 0 and _q_supports("--target-bpw"):
+                    c.extend(["--target-bpw", f"{float(target_bpw):.2f}"])
+                c.extend([str(gguf_input), str(out_path), target_quant])
+                return c
 
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                creationflags=creation_flags,
-            )
-            with self._quant.lock:
-                self._quant.procs[job_id] = proc
-
-            pct_re = re.compile(r"\[\s*(\d+)\s*/\s*(\d+)\s*\]")
-            if proc.stdout:
-                for line in proc.stdout:
-                    clean = line.strip()
-                    m = pct_re.search(clean)
-                    with self._quant.lock:
-                        if m and int(m.group(2)) > 0:
-                            self._quant.jobs[job_id]["progress_pct"] = round(
-                                (int(m.group(1)) / int(m.group(2))) * 100.0, 1
-                            )
+            def _run_quant(cmd_list: List[str]) -> Tuple[int, str]:
+                with self._quant.lock:
+                    self._quant.jobs[job_id]["log_tail"] = f"Running: {' '.join(cmd_list)}"
+                proc = subprocess.Popen(
+                    cmd_list,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    creationflags=creation_flags,
+                )
+                with self._quant.lock:
+                    self._quant.procs[job_id] = proc
+                tail_buf: List[str] = []
+                pct_re = re.compile(r"\[\s*(\d+)\s*/\s*(\d+)\s*\]")
+                if proc.stdout:
+                    for line in proc.stdout:
+                        clean = line.strip()
                         if clean:
-                            self._quant.jobs[job_id]["log_tail"] = clean[-240:]
+                            tail_buf.append(clean)
+                            if len(tail_buf) > 20:
+                                tail_buf.pop(0)
+                        m = pct_re.search(clean)
+                        with self._quant.lock:
+                            if m and int(m.group(2)) > 0:
+                                self._quant.jobs[job_id]["progress_pct"] = round(
+                                    (int(m.group(1)) / int(m.group(2))) * 100.0, 1
+                                )
+                            if clean:
+                                self._quant.jobs[job_id]["log_tail"] = clean[-240:]
+                return proc.wait(), "\n".join(tail_buf)
 
-            rc = proc.wait()
+            rc, tail = _run_quant(_build_quant_cmd(mp_flags))
+            if rc != 0 and mp_flags and any(k in tail.lower() for k in ("tensor-type", "unknown", "invalid", "unrecognized")):
+                logger.warning("llama-quantize rejected --tensor-type; retrying uniformly without mixed-precision flags.")
+                with self._quant.lock:
+                    self._quant.jobs[job_id]["log_tail"] = "Retrying uniformly (binary rejected --tensor-type)..."
+                rc, tail = _run_quant(_build_quant_cmd([]))
             if rc != 0:
-                raise RuntimeError(f"llama-quantize exited with code {rc}")
+                raise RuntimeError(f"llama-quantize exited with code {rc}: {tail[-240:]}")
             if not verify_gguf_magic(out_path, min_bytes=64 * 1024):
                 raise RuntimeError("Quantized output failed GGUF verification.")
 
@@ -1128,19 +1302,55 @@ class ElzaineInferenceEngine:
         )
         return pf
 
-    def _find_local_draft_model(self, target_name: str) -> str:
-        """Finds an already-downloaded tiny same-family draft GGUF for speculative decoding."""
-        suggestion = ElzaineCompatibilityEngine.suggest_draft_model(target_name)
+    def get_runtime_status(self) -> Dict[str, Any]:
+        """Reports bundled llama.cpp binary status, probed flags, and prompt cache usage."""
+        srv = _find_binary("llama-server")
+        qnt = _find_binary("llama-quantize")
+        imx = _find_binary("llama-imatrix")
+        srv_flags = sorted(probe_binary_flags(srv) or [])
+        return {
+            "llama_cpp_dir": str(LLAMA_CPP_DIR),
+            "llama_server_found": srv is not None,
+            "llama_server_path": str(srv) if srv else "",
+            "llama_quantize_found": qnt is not None,
+            "llama_imatrix_found": imx is not None,
+            "probed_server_flags_count": len(srv_flags),
+            "supports_ot": "-ot" in srv_flags if srv_flags else None,
+            "supports_slot_cache": "--slot-save-path" in srv_flags if srv_flags else None,
+            "supports_draft": "--model-draft" in srv_flags if srv_flags else None,
+            "prompt_cache_mb": get_prompt_cache_size_mb(),
+            "prompt_cache_cap_mb": PROMPT_CACHE_MAX_MB,
+            "fetch_hint": "python3 tools/fetch_llama_cpp.py",
+        }
+
+    def _find_local_draft_model(self, target_path: Path) -> Tuple[str, float]:
+        """
+        Finds an already-downloaded tiny same-family draft GGUF whose architecture
+        AND vocab_size match the target model, returning (path, actual_reserve_gb).
+        """
+        suggestion = ElzaineCompatibilityEngine.suggest_draft_model(target_path.name)
         if not suggestion:
-            return ""
+            return "", 0.0
+        target_meta = read_gguf_metadata(target_path)
+        t_arch = str(target_meta.get("architecture", "")) if target_meta.get("valid") else ""
+        t_vocab = int(target_meta.get("vocab_size", 0) or 0) if target_meta.get("valid") else 0
         tokens = [t.strip().lower() for t in suggestion["match_tokens"].split(",") if t.strip()]
         for g in sorted(MODELS_DIR.glob("*.gguf")):
-            if g.name == target_name:
+            if g.name == target_path.name:
                 continue
             low = g.name.lower()
-            if any(tok in low for tok in tokens) and g.stat().st_size <= int(2.2 * BYTES_PER_GB):
-                return str(g)
-        return ""
+            size_bytes = g.stat().st_size
+            if any(tok in low for tok in tokens) and size_bytes <= int(2.2 * BYTES_PER_GB):
+                d_meta = read_gguf_metadata(g)
+                if d_meta.get("valid") and t_arch:
+                    if str(d_meta.get("architecture", "")) != t_arch:
+                        continue
+                    d_vocab = int(d_meta.get("vocab_size", 0) or 0)
+                    if t_vocab > 0 and d_vocab > 0 and d_vocab != t_vocab:
+                        continue
+                reserve_gb = round((size_bytes / BYTES_PER_GB) + 0.15, 2)
+                return str(g), reserve_gb
+        return "", 0.0
 
     def load_model(
         self,
@@ -1153,11 +1363,13 @@ class ElzaineInferenceEngine:
         streaming_mode: bool = False,
     ) -> Dict[str, Any]:
         """
-        Enforces exact runtime rules:
-          - Counts REAL GGUF tensor parameters (blocks renamed 50B bypasses!).
-          - Free users: BLOCKED if real param_b > 9.5B OR model exceeds system capacity.
-          - Pro users: NEVER blocked; emits explicit warnings if exceeding Pro's recommended
-            50B tier or system capacity, then launches via Self-Healing Auto-Retry OOM Ladder.
+        Fair hardware-respecting runtime rules:
+          - Free users: NO parameter cap! Can run ANY model size (even 50B+) natively
+            IF it fits unoptimized (f16 KV, no MoE offload, no Quant/SSD/Cache/Speculative opt).
+            Blocked ONLY if unoptimized memory exceeds current safe system capacity.
+          - Pro users: NEVER blocked; unlocks full RAM/KV/MoE/SSD/Speculative/Cache/OOM-ladder
+            optimizations, warns explicitly on >50B or capacity exceedance, and lowers process
+            priority when running over capacity so the desktop stays responsive.
         """
         target = MODELS_DIR / Path(filename).name
         if not target.is_file():
@@ -1166,69 +1378,87 @@ class ElzaineInferenceEngine:
         counted = count_gguf_parameters(target, fallback_param_b=_estimate_param_b(target.name))
         param_b = float(counted["param_b"])
         is_pro = self._is_pro()
-
-        if param_b > FREE_MAX_PARAM_B and not is_pro:
-            return {
-                "success": False,
-                "pro_required": True,
-                "real_param_b": param_b,
-                "param_source": counted["source"],
-                "message": (
-                    f"{target.name} ({param_b:.1f}B actual parameters) requires Elzaine Pro. "
-                    "You can keep it downloaded, and Free runs models up to 9B."
-                ),
-            }
-
         settings = self.db.get_all_settings()
         eff_ctx = int(ctx_size or settings.get("n_ctx") or ElzaineCompatibilityEngine.default_ctx_size())
-        eff_kv = str(kv_cache_type or settings.get("kv_cache_type") or "q8_0")
-        if eff_kv == "q4_0" and not is_pro and not streaming_mode:
-            eff_kv = "q8_0"
+        kv_quality_mode = str(settings.get("kv_quality_mode") or "balanced")
+        spec_mode = str(settings.get("speculative_mode") or "auto").lower()
+
+        if is_pro:
+            eff_kv = str(kv_cache_type or settings.get("kv_cache_type") or "q8_0")
+        else:
+            # Free tier never uses RAM/KV compression optimization
+            eff_kv = "f16"
+            streaming_mode = False
 
         spec = gguf_to_arch_spec(target, fallback_param_b=param_b)
-        pf = ElzaineCompatibilityEngine.preflight_check(spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=is_pro)
+        pf = ElzaineCompatibilityEngine.preflight_check(
+            spec,
+            ctx_size=eff_ctx,
+            kv_cache_type=eff_kv,
+            is_pro=is_pro,
+            free_unoptimized=(not is_pro),
+            kv_quality_mode=kv_quality_mode,
+        )
         dc = ElzaineCompatibilityEngine.assess_device_capability(
             spec, ctx_size=eff_ctx, kv_cache_type=eff_kv, is_pro=is_pro
         )
         pf["device_check"] = dc
 
-        # Free users CANNOT run a model if it exceeds current system capacity
+        # Free users: NO 9B cap — blocked ONLY if model exceeds raw unoptimized system capacity
         if not is_pro and not pf["fits"]:
             return {
                 "success": False,
                 "blocked_by_capacity": True,
+                "needs_pro_ram_opt": True,
                 "preflight_blocked": True,
+                "real_param_b": param_b,
+                "param_source": counted["source"],
                 "preflight": pf,
                 "device_check": dc,
                 "message": (
-                    f"Cannot run {target.name} on Free: it exceeds your current system capacity. "
-                    f"{pf['message']} Upgrade to Pro to unlock compression, MoE offloading & SSD streaming."
+                    f"Cannot run {target.name} natively on Free without RAM optimization. "
+                    f"{pf['message']}"
                 ),
             }
 
-        # Pro users are NEVER blocked — gather explicit warnings if exceeding Pro recommended tier or system capacity
+        # Gather explicit honest warnings
         warnings: List[str] = []
+        if counted.get("uncertain_size"):
+            warnings.append(
+                f"Header unreadable/corrupted; estimated size as ~{param_b:.1f}B ({counted['source']})."
+            )
+
         exceeds_pro_recommended = param_b > PRO_RECOMMENDED_MAX_PARAM_B
         exceeds_system_capacity = (not pf["fits"]) or (dc["alert_level"] in ("disk_streaming", "unsupported", "needs_compression"))
+        deficit_gb = float(pf.get("deficit_gb", 0.0) or 0.0)
+        risk_level = "low"
         if is_pro and exceeds_pro_recommended:
+            risk_level = "high"
             warnings.append(
                 f"Exceeds Pro's recommended {PRO_RECOMMENDED_MAX_PARAM_B:.0f}B desktop tier "
                 f"(detected {param_b:.1f}B actual parameters). Expect slower responses or heavy RAM/SSD usage."
             )
         if is_pro and exceeds_system_capacity:
+            risk_level = "critical" if (deficit_gb > 2.0 or dc.get("alert_level") in ("disk_streaming", "unsupported")) else "high"
             warnings.append(dc["summary"])
+            if risk_level == "critical":
+                warnings.append("Running at lowered OS process priority to keep your desktop responsive; use Stop if swapping heavily.")
             if not streaming_mode and dc.get("alert_level") == "disk_streaming":
                 streaming_mode = True
                 warnings.append("Automatically switched to SSD Layer Streaming (--no-warmup, q4_0 KV, 2K ctx).")
 
-        draft_path = self._find_local_draft_model(target.name) if is_pro else ""
+        draft_path, draft_reserve_gb = ("", 0.0)
+        if is_pro and spec_mode != "off":
+            draft_path, draft_reserve_gb = self._find_local_draft_model(target)
         if is_pro:
             SLOT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            prune_prompt_cache()
             slot_dir = str(SLOT_CACHE_DIR)
         else:
             slot_dir = ""
 
         server_bin = _find_binary("llama-server")
+        supported_flags = probe_binary_flags(server_bin)
         if server_bin is None:
             computed = ElzaineCompatibilityEngine.compute_offload_flags(
                 spec,
@@ -1239,8 +1469,17 @@ class ElzaineInferenceEngine:
                 streaming_mode=streaming_mode,
                 surgical_moe=bool(is_pro and spec.is_moe),
                 draft_model_path=draft_path,
+                draft_reserve_gb=draft_reserve_gb if draft_path else None,
+                speculative_enabled=(is_pro and spec_mode != "off"),
                 slot_cache_dir=slot_dir,
+                free_unoptimized=(not is_pro),
+                kv_quality_mode=kv_quality_mode,
+                supported_flags=supported_flags,
             )
+            if computed.get("kv_warning"):
+                warnings.append(computed["kv_warning"])
+            if computed.get("draft_skipped_reason"):
+                warnings.append(computed["draft_skipped_reason"])
             return {
                 "success": False,
                 "missing_runtime": True,
@@ -1248,21 +1487,25 @@ class ElzaineInferenceEngine:
                 "device_check": dc,
                 "offload": computed,
                 "warnings": warnings,
+                "risk_level": risk_level,
+                "confirm_recommended": risk_level == "critical",
+                "real_param_b": param_b,
+                "param_source": counted["source"],
                 "exceeds_pro_recommended": exceeds_pro_recommended,
                 "exceeds_system_capacity": exceeds_system_capacity,
+                "free_unoptimized": (not is_pro),
                 "message": (
                     f"llama-server binary not found. Place llama.cpp release binaries in {LLAMA_CPP_DIR} "
-                    "or on PATH. Computed optimal flags: " + computed["cli_preview"]
+                    "(or run python3 tools/fetch_llama_cpp.py). Computed flags: " + computed["cli_preview"]
                 ),
             }
 
         # Always stop prior child llama-server before loading new model (zero VRAM/RAM leak)
         self.stop_server()
 
-        # Self-Healing Auto-Retry OOM Ladder (Pro tries progressive safe step-downs before giving up)
         use_dual = bool(dual_gpu_split and is_pro)
         t_split = tensor_split or str(settings.get("tensor_split", ""))
-        attempts = (
+        raw_attempts = (
             [
                 {"ctx": eff_ctx, "kv_k": eff_kv, "kv_v": None, "stream": streaming_mode, "penalty": 0, "draft": draft_path, "label": "optimal"},
                 {"ctx": eff_ctx, "kv_k": "q8_0", "kv_v": "q4_0", "stream": streaming_mode, "penalty": 4, "draft": draft_path, "label": "asymmetric-kv+step-down"},
@@ -1270,11 +1513,32 @@ class ElzaineInferenceEngine:
                 {"ctx": 2048, "kv_k": "q4_0", "kv_v": "q4_0", "stream": True, "penalty": 12, "draft": "", "label": "ssd-stream-fallback"},
             ]
             if is_pro
-            else [{"ctx": eff_ctx, "kv_k": eff_kv, "kv_v": None, "stream": False, "penalty": 0, "draft": "", "label": "standard"}]
+            else [{"ctx": eff_ctx, "kv_k": "f16", "kv_v": "f16", "stream": False, "penalty": 0, "draft": "", "label": "native-unoptimized"}]
         )
 
+        # Deduplicate mathematically identical attempt configurations to avoid wasting retry seconds
+        seen_sigs: set[Tuple[Any, ...]] = set()
+        attempts: List[Dict[str, Any]] = []
+        for a in raw_attempts:
+            sig = (a["ctx"], a["kv_k"], a["kv_v"] or a["kv_k"], a["stream"], a["penalty"], bool(a["draft"]))
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                attempts.append(a)
+
         last_err = ""
+        stripped_flags: set[str] = set()
+        low_priority = bool(is_pro and exceeds_system_capacity)
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if os.name == "nt":
+            creation_flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if low_priority:
+                creation_flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+
+        preexec = (lambda: os.nice(10)) if (low_priority and os.name != "nt" and hasattr(os, "nice")) else None
+        unknown_flag_re = re.compile(r"(?:unknown|unrecognized|invalid)\s+(?:argument|option|flag)[:\s]+['\"]?(--?[a-zA-Z0-9_-]+)", re.IGNORECASE)
+
         for attempt in attempts:
+            eff_supported = (supported_flags - stripped_flags) if supported_flags is not None else None
             offload = ElzaineCompatibilityEngine.compute_offload_flags(
                 spec,
                 ctx_size=attempt["ctx"],
@@ -1285,20 +1549,24 @@ class ElzaineInferenceEngine:
                 streaming_mode=attempt["stream"],
                 surgical_moe=bool(is_pro and spec.is_moe and not attempt["stream"]),
                 draft_model_path=attempt["draft"],
+                draft_reserve_gb=draft_reserve_gb if attempt["draft"] else None,
+                speculative_enabled=(is_pro and spec_mode != "off"),
                 slot_cache_dir=slot_dir,
                 gpu_layer_penalty=attempt["penalty"],
+                free_unoptimized=(not is_pro),
+                kv_quality_mode=kv_quality_mode,
+                supported_flags=eff_supported,
             )
+            # Also drop any flag previously identified as rejected by stderr even if probe returned None
+            clean_flags = _strip_cli_flags(offload["flags"], stripped_flags) if stripped_flags else offload["flags"]
             port = _find_free_port(18080)
             cmd = [
                 str(server_bin),
                 "-m", str(target),
                 "--host", "127.0.0.1",
                 "--port", str(port),
-                *offload["flags"],
+                *clean_flags,
             ]
-            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if os.name == "nt":
-                creation_flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
             with self._server_lock:
                 try:
@@ -1308,6 +1576,7 @@ class ElzaineInferenceEngine:
                         stderr=subprocess.PIPE,
                         text=True,
                         start_new_session=(os.name != "nt"),
+                        preexec_fn=preexec,
                         creationflags=creation_flags,
                     )
                 except OSError as err:
@@ -1319,14 +1588,16 @@ class ElzaineInferenceEngine:
                 self.active_model_path = target
                 self.active_offload_info = offload
 
-            deadline = time.monotonic() + 45.0
+            # Adaptive deadline: 20s fast-fail for normal attempts, 45s only for SSD streaming
+            timeout_s = 45.0 if attempt["stream"] else 20.0
+            deadline = time.monotonic() + timeout_s
             health_url = f"http://127.0.0.1:{port}/health"
             exited_early = False
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     try:
                         if proc.stderr:
-                            last_err = proc.stderr.read()[-400:]
+                            last_err = proc.stderr.read()[-500:]
                     except Exception:
                         pass
                     self.stop_server()
@@ -1335,8 +1606,18 @@ class ElzaineInferenceEngine:
                 try:
                     with urllib.request.urlopen(health_url, timeout=1.0) as r:
                         if r.status == 200:
-                            if attempt["label"] != "optimal":
-                                warnings.append(f"Auto-healed launch using '{attempt['label']}' fallback.")
+                            if offload.get("kv_warning"):
+                                warnings.append(offload["kv_warning"])
+                            if offload.get("draft_skipped_reason"):
+                                warnings.append(offload["draft_skipped_reason"])
+                            auto_healed_from = None
+                            auto_healed_to = None
+                            if attempt["label"] not in ("optimal", "native-unoptimized"):
+                                auto_healed_from = {"ctx_size": eff_ctx, "kv_cache_type": eff_kv}
+                                auto_healed_to = {"ctx_size": offload["ctx_size"], "kv_cache_type": offload["kv_cache_type"], "mode": attempt["label"]}
+                                warnings.append(
+                                    f"Auto-healed launch: {eff_ctx} ctx / {eff_kv} → {offload['ctx_size']} ctx / {offload['kv_cache_type']} ({attempt['label']})."
+                                )
                             return {
                                 "success": True,
                                 "message": f"Loaded {target.name} ({offload['offload_mode']}, {attempt['label']}).",
@@ -1345,6 +1626,9 @@ class ElzaineInferenceEngine:
                                 "preflight": pf,
                                 "device_check": dc,
                                 "warnings": warnings,
+                                "risk_level": risk_level,
+                                "auto_healed_from": auto_healed_from,
+                                "auto_healed_to": auto_healed_to,
                                 "exceeds_pro_recommended": exceeds_pro_recommended,
                                 "exceeds_system_capacity": exceeds_system_capacity,
                             }
@@ -1352,6 +1636,8 @@ class ElzaineInferenceEngine:
                     time.sleep(0.35)
 
             if not exited_early:
+                if offload.get("kv_warning"):
+                    warnings.append(offload["kv_warning"])
                 return {
                     "success": True,
                     "message": f"Started llama-server for {target.name} (warming up on port {port}).",
@@ -1360,11 +1646,19 @@ class ElzaineInferenceEngine:
                     "preflight": pf,
                     "device_check": dc,
                     "warnings": warnings,
+                    "risk_level": risk_level,
                     "exceeds_pro_recommended": exceeds_pro_recommended,
                     "exceeds_system_capacity": exceeds_system_capacity,
                 }
-            # Try next step in OOM retry ladder
-            warnings.append(f"Attempt '{attempt['label']}' exited early; retrying safer memory config...")
+
+            # Fast flag-strip check before burning next retry step
+            bad_m = unknown_flag_re.search(last_err)
+            if bad_m:
+                bad_flag = bad_m.group(1)
+                stripped_flags.add(bad_flag)
+                warnings.append(f"Binary did not recognize {bad_flag}; stripped automatically.")
+            else:
+                warnings.append(f"Attempt '{attempt['label']}' exited early; retrying safer memory config...")
 
         return {
             "success": False,

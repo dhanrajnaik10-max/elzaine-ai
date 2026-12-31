@@ -192,17 +192,17 @@
           </thead>
           <tbody>
             <tr>
-              <td><b>Max AI Model Size</b><div class="cell-sub">Run frontier-class intelligence privately</div></td>
-              <td class="cmp-basic-cell"><span class="cmp-limit">Capped at 9B</span></td>
-              <td class="cmp-pro-cell"><span class="cmp-yes">✓ 20B – 405B+ Unlocked</span></td>
+              <td><b>Max AI Model Size</b><div class="cell-sub">Big PCs aren't artificially capped</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-check-muted">Any size that fits natively (<code>f16</code> KV, no RAM opt)</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Any size + full RAM/KV/MoE/SSD optimization</span></td>
             </tr>
             <tr>
               <td><b>Smart Quantization Routing</b><div class="cell-sub">Auto-picks optimal <code>?blobs=true</code> GGUF</div></td>
               <td class="cmp-basic-cell">Basic (<code>Q4_K_M</code>)</td>
-              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Full (<code>Q4</code> / <code>IQ3</code> / <code>IQ2</code> imatrix)</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Full (<code>UD-*</code> / <code>IQ3</code> / <code>IQ2</code> mixed-precision)</span></td>
             </tr>
             <tr>
-              <td><b>MoE Expert Offloading</b><div class="cell-sub">Fast sparse 30B–141B models via <code>--n-cpu-moe</code></div></td>
+              <td><b>MoE Expert Offloading</b><div class="cell-sub">Fast sparse 30B–141B models via <code>--n-cpu-moe</code> / <code>-ot</code></div></td>
               <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
               <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
             </tr>
@@ -214,12 +214,17 @@
             <tr>
               <td><b>Local Quantization Lab</b><div class="cell-sub">Compress custom Safetensors / FP16 models locally</div></td>
               <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
-              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included (auto FP16 cleanup)</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included (auto imatrix cache + FP16 cleanup)</span></td>
             </tr>
             <tr>
-              <td><b>KV-Cache Memory Compression</b><div class="cell-sub">Slash context RAM by 50–75%</div></td>
-              <td class="cmp-basic-cell"><code>q8_0</code> / <code>f16</code> only</td>
-              <td class="cmp-pro-cell"><span class="cmp-yes">✓ <code>q4_0</code> + <code>q8_0</code> + <code>f16</code></span></td>
+              <td><b>KV-Cache Memory Compression</b><div class="cell-sub">Slash context RAM by 47–72%</div></td>
+              <td class="cmp-basic-cell"><code>f16</code> only (unoptimized)</td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ <code>q4_0</code> + <code>q8_0/q4_0</code> + <code>q8_0</code> + <code>f16</code></span></td>
+            </tr>
+            <tr>
+              <td><b>Speculative Decoding &amp; Prompt Cache</b><div class="cell-sub">Auto-verified draft pairing + LRU disk slot cache</div></td>
+              <td class="cmp-basic-cell"><span class="cmp-no">—</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included (auto VRAM headroom check)</span></td>
             </tr>
             <tr>
               <td><b>Dual-GPU Tensor Splitting</b><div class="cell-sub">Combine VRAM across multiple GPUs</div></td>
@@ -234,7 +239,7 @@
             <tr>
               <td><b>Pre-Flight RAM Guard &amp; Too-Large Alert</b><div class="cell-sub">Prevents OOM crashes &amp; wasted downloads</div></td>
               <td class="cmp-basic-cell"><span class="cmp-check-muted">✓ Included</span></td>
-              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included</span></td>
+              <td class="cmp-pro-cell"><span class="cmp-yes">✓ Included + Self-Healing OOM Ladder</span></td>
             </tr>
             <tr>
               <td><b>1 Hz Telemetry &amp; SQLite Chat Vault</b><div class="cell-sub">Live CPU/GPU/RAM/Disk/Net + local history</div></td>
@@ -273,8 +278,8 @@
       <div class="verdict-card">
         <div>
           <div class="verdict-label">Which One Is Better?</div>
-          <h3>Elzaine Pro wins easily if you want real desktop AI power — not just a toy 8B demo.</h3>
-          <p><b>Pick Basic ($0)</b> if you only need fast everyday chat on 3B–9B models. <b>Pick Pro ($15 / ₹799 once)</b> if you want 20B–405B+ reasoning, custom model quantization, <code>q4_0</code> memory compression, SSD Layer Streaming, and a private local API for VS Code/Cursor — all for <b>less than one single month</b> of a cloud subscription.</p>
+          <h3>Already bought a monster 128 GB workstation? Free respects it. Want bigger models on a normal laptop? Pro pays for itself instantly.</h3>
+          <p><b>Pick Basic ($0)</b> if your PC already fits the model natively with unoptimized <code>f16</code> KV cache (no artificial 9B lock!). <b>Pick Pro ($15 / ₹799 once)</b> to unlock KV/RAM compression (<code>q4_0</code> / <code>q8_0/q4_0</code>), MoE offloading, SSD Layer Streaming, Quant Lab, Speculative Decoding, Prompt Caching, Dual-GPU splitting, and the local OpenAI API.</p>
         </div>
         <div class="verdict-cta">
           <a class="btn btn-primary btn-lg" href="https://elzaine.lemonsqueezy.com/buy/pro-lifetime" target="_blank" rel="noopener">Upgrade to Pro</a>

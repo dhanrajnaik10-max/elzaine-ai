@@ -12,6 +12,8 @@
 
 param(
     [string]$LlamaCppReleaseZip = "",
+    [switch]$FetchLlamaCpp,
+    [ValidateSet("cpu", "cuda", "vulkan")][string]$Backend = "cpu",
     [switch]$SkipVenv
 )
 
@@ -38,9 +40,12 @@ New-Item -ItemType Directory -Force -Path $LlamaDir | Out-Null
 if ($LlamaCppReleaseZip -ne "" -and (Test-Path $LlamaCppReleaseZip)) {
     Write-Host "[*] Extracting llama.cpp binaries from $LlamaCppReleaseZip..." -ForegroundColor Yellow
     Expand-Archive -Path $LlamaCppReleaseZip -DestinationPath $LlamaDir -Force
+} elseif ($FetchLlamaCpp) {
+    Write-Host "[*] Fetching official llama.cpp ($Backend) via tools\fetch_llama_cpp.py..." -ForegroundColor Cyan
+    python tools\fetch_llama_cpp.py --backend $Backend
 }
 if (-not (Test-Path (Join-Path $LlamaDir "llama-server.exe"))) {
-    Write-Warning "tools\llama-cpp\llama-server.exe not found. Download Windows x64 release from https://github.com/ggml-org/llama.cpp/releases and extract into tools\llama-cpp\ before shipping."
+    Write-Warning "tools\llama-cpp\llama-server.exe not found. Re-run with -FetchLlamaCpp or run: python tools\fetch_llama_cpp.py --backend cpu"
 }
 
 # 3. Ensure optimized icon exists

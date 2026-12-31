@@ -655,22 +655,35 @@ class ElzaineCompatibilityEngine:
         return max(1, logical // 2 if logical >= 4 else logical)
 
     @staticmethod
-    def get_mixed_precision_flags(target_quant: str, is_moe: bool = False) -> List[str]:
+    def get_mixed_precision_flags(
+        target_quant: str,
+        is_moe: bool = False,
+        available_tensors: Optional[List[str]] = None,
+        preserve_quality: bool = True,
+    ) -> List[str]:
         """
         Dynamic mixed-precision `--tensor-type` recipes for llama-quantize:
         preserves sensitive attention/embedding/output/router tensors at Q6_K/Q8_0
         while crushing giant MLP/routed-expert matrices to IQ2/IQ3.
+        Only emits rules for tensor patterns actually present when available_tensors is supplied.
         """
+        if not preserve_quality:
+            return []
         q = target_quant.upper()
         if q not in ("IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M"):
             return []
-        flags = [
-            "--tensor-type", "token_embd.weight=Q6_K",
-            "--tensor-type", "output.weight=Q6_K",
-            "--tensor-type", "attn_v=Q6_K",
+        candidates = [
+            ("token_embd.weight", "Q6_K"),
+            ("output.weight", "Q6_K"),
+            ("attn_v", "Q6_K"),
         ]
         if is_moe:
-            flags.extend(["--tensor-type", "ffn_gate_inp=Q8_0"])
+            candidates.append(("ffn_gate_inp", "Q8_0"))
+        flags: List[str] = []
+        for pattern, qtype in candidates:
+            if available_tensors is not None and not any(pattern in t for t in available_tensors):
+                continue
+            flags.extend(["--tensor-type", f"{pattern}={qtype}"])
         return flags
 
     @staticmethod
@@ -826,17 +839,77 @@ class ElzaineCompatibilityEngine:
         streaming_mode: bool = False,
         surgical_moe: bool = False,
         draft_model_path: str = "",
+        draft_reserve_gb: Optional[float] = None,
+        speculative_enabled: bool = True,
         slot_cache_dir: str = "",
         gpu_layer_penalty: int = 0,
+        free_unoptimized: bool = False,
+        kv_quality_mode: str = "balanced",
+        supported_flags: Optional[set[str]] = None,
     ) -> Dict[str, Any]:
-        """Generates optimal llama-server flags for Dense, MoE, Asymmetric KV, Speculative & SSD-Streamed models."""
+        """Generates llama-server flags for Unoptimized Native Free runs and Pro Optimized runs."""
         budget = cls.get_memory_budget()
         safe_vram = budget["safe_vram_gb"] if override_safe_vram_gb is None else max(0.0, override_safe_vram_gb)
         total_ram = budget["total_ram_gb"] if override_total_ram_gb is None else max(0.0, override_total_ram_gb)
 
+        def _supports(flag: str) -> bool:
+            if supported_flags is None:
+                return True
+            return flag in supported_flags
+
+        # FREE TIER: Respect big PC hardware natively with ZERO Pro RAM/KV/MoE/SSD optimizations
+        if free_unoptimized:
+            eff_ctx = int(ctx_size)
+            kv_k, kv_v = "f16", "f16"
+            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type="f16", kv_cache_type_v="f16")
+            flags = [
+                "--cache-type-k", "f16",
+                "--cache-type-v", "f16",
+                "--ctx-size", str(eff_ctx),
+                "--mmap",
+            ]
+            # Strip --cache-type-* if legacy binary doesn't know them (default is f16 anyway)
+            if not _supports("--cache-type-k"):
+                flags = ["--ctx-size", str(eff_ctx), "--mmap"]
+            if not _supports("--mmap"):
+                flags = [f for f in flags if f != "--mmap"]
+            per_layer_gb = spec.weight_gb / max(spec.num_layers, 1)
+            available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB)
+            if safe_vram <= 0.1 or available_for_weights_vram <= 0:
+                n_gpu_layers = 0
+                offload_mode = "native_cpu"
+            else:
+                raw_layers = int(math.floor(available_for_weights_vram / max(per_layer_gb, 0.001)))
+                n_gpu_layers = max(0, min(spec.num_layers, raw_layers))
+                offload_mode = "native_full_gpu" if n_gpu_layers >= spec.num_layers else "native_hybrid"
+            flags.extend(["-ngl", str(n_gpu_layers)])
+            return {
+                "flags": flags,
+                "cli_preview": " ".join(flags),
+                "offload_mode": offload_mode,
+                "n_gpu_layers": n_gpu_layers,
+                "n_cpu_moe": 0,
+                "alt_override_flag": "",
+                "kv_cache_type": "f16",
+                "kv_cache_type_k": "f16",
+                "kv_cache_type_v": "f16",
+                "kv_cache_gb": kv_gb,
+                "kv_warning": "",
+                "ctx_size": eff_ctx,
+                "threads": 0,
+                "draft_model_path": "",
+                "draft_skipped_reason": "",
+                "free_unoptimized": True,
+                "mmap": _supports("--mmap"),
+                "mlock": False,
+            }
+
         eff_ctx = min(int(ctx_size), 2048) if streaming_mode else int(ctx_size)
+        q_mode = (kv_quality_mode or "balanced").lower()
+        kv_warning = ""
         if streaming_mode:
             kv_k, kv_v = "q4_0", "q4_0"
+            kv_warning = "SSD streaming uses q4_0 KV (~47% smaller than q8_0; mild long-context recall trade-off)."
         else:
             kv_k = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
             kv_v = (kv_cache_type_v or kv_k).lower()
@@ -845,41 +918,71 @@ class ElzaineCompatibilityEngine:
 
         kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
 
-        # Asymmetric KV auto-ladder: f16/f16 -> q8_0/q8_0 -> q8_0/q4_0 -> q4_0/q4_0
-        if safe_vram > 0 and kv_k == "q8_0" and kv_v == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.5:
-            kv_v = "q4_0"
-            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
-        if safe_vram > 0 and kv_k == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 0.75:
-            kv_k = "q4_0"
-            kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+        # Asymmetric KV auto-ladder honoring kv_quality_mode (never silently degrade >8K in balanced/precision!)
+        if not streaming_mode and safe_vram > 0:
+            if q_mode == "max_ram_save" and kv_k == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 3.0:
+                kv_k, kv_v = "q4_0", "q4_0"
+                kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+            elif q_mode == "balanced" and eff_ctx <= 8192:
+                if kv_k == "q8_0" and kv_v == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 1.5:
+                    kv_v = "q4_0"
+                    kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+                if kv_k == "q8_0" and (safe_vram - kv_gb - COMPUTE_BUFFER_GB) < 0.75:
+                    kv_k = "q4_0"
+                    kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=eff_ctx, kv_cache_type=kv_k, kv_cache_type_v=kv_v)
+            # In "precision" mode we keep q8_0/q8_0 and prefer stepping down layers instead of quantizing V
+
+        if not kv_warning:
+            if kv_k == "q8_0" and kv_v == "q4_0":
+                kv_warning = "Asymmetric q8_0/q4_0 KV saves ~23.5% KV RAM vs q8_0/q8_0 (mild needle-in-a-haystack recall drop)."
+            elif kv_k == "q4_0" and kv_v == "q4_0":
+                kv_warning = "q4_0 KV saves ~47% KV RAM vs q8_0/q8_0 (best for ≤8K ctx; slight long-context precision trade-off)."
 
         phys_cores = cls.detect_physical_cores()
-        flags: List[str] = [
-            "--flash-attn", "on",
-            "--cache-type-k", kv_k,
-            "--cache-type-v", kv_v,
-            "--ctx-size", str(eff_ctx),
-            "--threads", str(phys_cores),
-            "--mmap",
-        ]
+        flags: List[str] = []
+        if _supports("--flash-attn"):
+            flags.extend(["--flash-attn", "on"])
+        if _supports("--cache-type-k"):
+            flags.extend(["--cache-type-k", kv_k])
+        if _supports("--cache-type-v"):
+            flags.extend(["--cache-type-v", kv_v])
+        flags.extend(["--ctx-size", str(eff_ctx)])
+        if _supports("--threads"):
+            flags.extend(["--threads", str(phys_cores)])
+        if _supports("--mmap"):
+            flags.append("--mmap")
         if streaming_mode:
             # Demand-page layers from SSD without pre-faulting entire model into RAM
-            flags.extend(["--batch-size", "128", "--ubatch-size", "64", "--no-warmup"])
-        if slot_cache_dir:
+            flags.extend(["--batch-size", "128", "--ubatch-size", "64"])
+            if _supports("--no-warmup"):
+                flags.append("--no-warmup")
+        if slot_cache_dir and _supports("--slot-save-path"):
             flags.extend(["--slot-save-path", slot_cache_dir])
 
-        # Reserve small VRAM margin if speculative draft model is attached
-        draft_reserve_gb = 0.7 if draft_model_path else 0.0
+        # Gate speculative decoding dynamically using actual draft size + >=1.0 GB spare VRAM headroom
+        eff_draft_path = draft_model_path if (speculative_enabled and _supports("--model-draft") and not streaming_mode) else ""
+        draft_reserve = float(draft_reserve_gb) if draft_reserve_gb is not None else (0.7 if eff_draft_path else 0.0)
+        draft_skipped_reason = ""
+        if eff_draft_path:
+            spare_after_main = safe_vram - spec.weight_gb - kv_gb - COMPUTE_BUFFER_GB
+            if safe_vram <= 0.1 or spare_after_main < (draft_reserve + 1.0):
+                # Allow speculative decoding only when GPU has spare room so it doesn't evict target layers
+                draft_skipped_reason = (
+                    f"Skipped speculative draft (needs ~{draft_reserve + 1.0:.1f} GB spare VRAM headroom; "
+                    f"only {max(0.0, spare_after_main):.1f} GB free after target weights+KV)."
+                )
+                eff_draft_path = ""
+                draft_reserve = 0.0
+
         # NEVER pass --mlock on 16 GB RAM machines
         allow_mlock = (total_ram > 20.0) and (not streaming_mode)
         if not allow_mlock and "--mlock" in flags:
             flags.remove("--mlock")
 
         per_layer_gb = spec.weight_gb / max(spec.num_layers, 1)
-        available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB - draft_reserve_gb)
+        available_for_weights_vram = max(0.0, safe_vram - kv_gb - COMPUTE_BUFFER_GB - draft_reserve)
 
         if spec.is_moe:
-            # MoE offloading: keep attention, shared layers & KV cache on GPU; offload routed experts to RAM
             attn_est_gb = spec.weight_gb * 0.18
             expert_pool_gb = max(0.01, spec.weight_gb - attn_est_gb)
             expert_per_layer_gb = expert_pool_gb / max(spec.num_layers, 1)
@@ -891,20 +994,18 @@ class ElzaineCompatibilityEngine:
                 flags.extend(["-ngl", "0"])
                 offload_mode = "cpu_only_moe"
                 alt_tensor_override = ""
-            elif surgical_moe and n_cpu_moe == spec.num_layers:
-                # Surgical regex pinning: attention/norms/routers/shared experts stay in GPU VRAM
+            elif surgical_moe and n_cpu_moe == spec.num_layers and _supports("-ot"):
                 flags.extend(["-ngl", "99", "-ot", r"blk\.\d+\.ffn_(up|down|gate)_exps=CPU"])
                 offload_mode = "moe_surgical"
                 alt_tensor_override = r'-ot "blk\.\d+\.ffn_(up|down|gate)_exps=CPU"'
             else:
                 flags.extend(["-ngl", "99"])
-                if n_cpu_moe > 0:
+                if n_cpu_moe > 0 and _supports("--n-cpu-moe"):
                     flags.extend(["--n-cpu-moe", str(n_cpu_moe)])
                 offload_mode = "moe_hybrid"
                 alt_tensor_override = r'-ot "blk\.\d+\.ffn_(up|down|gate)_exps=CPU"' if n_cpu_moe == spec.num_layers else ""
             n_gpu_layers = 99 if safe_vram > 0.1 else 0
         else:
-            # Dense offloading: floor((Safe_VRAM - KV_Cache_GB - Compute_Buffer) / (Weight_GB / total_layers))
             if safe_vram <= 0.1 or available_for_weights_vram <= 0:
                 n_gpu_layers = 0
                 offload_mode = "cpu_only"
@@ -916,10 +1017,12 @@ class ElzaineCompatibilityEngine:
             n_cpu_moe = 0
             alt_tensor_override = ""
 
-        if draft_model_path:
-            flags.extend(["--model-draft", draft_model_path, "--draft-max", "6"])
+        if eff_draft_path:
+            flags.extend(["--model-draft", eff_draft_path])
+            if _supports("--draft-max"):
+                flags.extend(["--draft-max", "4"])
 
-        if dual_gpu_split and tensor_split.strip():
+        if dual_gpu_split and tensor_split.strip() and _supports("--tensor-split"):
             flags.extend(["--split-mode", "layer", "--tensor-split", tensor_split.strip()])
 
         return {
@@ -933,10 +1036,13 @@ class ElzaineCompatibilityEngine:
             "kv_cache_type_k": kv_k,
             "kv_cache_type_v": kv_v,
             "kv_cache_gb": kv_gb,
+            "kv_warning": kv_warning,
             "ctx_size": eff_ctx,
             "threads": phys_cores,
-            "draft_model_path": draft_model_path,
-            "mmap": True,
+            "draft_model_path": eff_draft_path,
+            "draft_skipped_reason": draft_skipped_reason,
+            "free_unoptimized": False,
+            "mmap": _supports("--mmap"),
             "mlock": False,
         }
 
@@ -947,16 +1053,21 @@ class ElzaineCompatibilityEngine:
         ctx_size: int = 4096,
         kv_cache_type: str = "q8_0",
         is_pro: bool = False,
+        free_unoptimized: Optional[bool] = None,
+        kv_quality_mode: str = "balanced",
     ) -> Dict[str, Any]:
         """
         Pre-Flight RAM Guard:
-        Checks Weight_GB + KV_GB + Compute_Buffer <= Safe_VRAM + Safe_RAM.
-        Lists top 5 RAM-hungry background processes and generates 1-click Auto-Compress plan.
+        - Free (`free_unoptimized=True` by default): Checks raw `Weight_GB + F16_KV_GB + Compute_Buffer <= Safe_VRAM + Safe_RAM`
+          so big PCs can run ANY model size natively without Pro RAM/KV/MoE/SSD optimization.
+        - Pro (`free_unoptimized=False`): Checks optimized KV/offload plan and supports Auto-Compress + SSD streaming.
         """
         budget = cls.get_memory_budget()
-        kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
-        if not is_pro and kv_type == "q4_0":
-            kv_type = "q8_0"
+        unopt = (not is_pro) if free_unoptimized is None else bool(free_unoptimized)
+        if unopt:
+            kv_type = "f16"
+        else:
+            kv_type = kv_cache_type.lower() if kv_cache_type.lower() in KV_BYTES_PER_ELEM else "q8_0"
 
         kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
         required_gb = round(spec.weight_gb + kv_gb + COMPUTE_BUFFER_GB, 2)
@@ -964,12 +1075,18 @@ class ElzaineCompatibilityEngine:
         fits = required_gb <= total_safe
         deficit_gb = round(max(0.0, required_gb - total_safe), 2)
 
-        offload = cls.compute_offload_flags(spec, ctx_size=ctx_size, kv_cache_type=kv_type)
+        offload = cls.compute_offload_flags(
+            spec,
+            ctx_size=ctx_size,
+            kv_cache_type=kv_type,
+            free_unoptimized=unopt,
+            kv_quality_mode=kv_quality_mode,
+        )
         fp16_locked, lock_msg = cls.is_fp16_conversion_locked(spec.param_b)
 
-        # Build 1-click "Auto-Compress Context & KV Cache" recommendation
+        # Build 1-click "Auto-Compress Context & KV Cache" recommendation (Pro feature)
         auto_ctx = min(ctx_size, 2048 if deficit_gb > 0.4 else 4096)
-        auto_kv = "q4_0" if deficit_gb > 0.0 else kv_type
+        auto_kv = "q4_0" if deficit_gb > 0.0 else (kv_type if not unopt else "q8_0")
         auto_kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=auto_ctx, kv_cache_type=auto_kv)
         saved_gb = round(max(0.0, kv_gb - auto_kv_gb), 2)
         auto_req_gb = round(spec.weight_gb + auto_kv_gb + COMPUTE_BUFFER_GB, 2)
@@ -979,23 +1096,38 @@ class ElzaineCompatibilityEngine:
 
         if fits:
             status = "Compatible" if (total_safe - required_gb) >= 2.0 else "Tight Fit"
+            mode_note = " (Native, no RAM opt)" if unopt else ""
             message = (
-                f"{status}: {required_gb:.1f} GB needed vs {total_safe:.1f} GB safe "
+                f"{status}{mode_note}: {required_gb:.1f} GB needed vs {total_safe:.1f} GB safe "
                 f"(VRAM {budget['safe_vram_gb']:.1f} + RAM {budget['safe_ram_gb']:.1f} GB)."
             )
         else:
-            status = "Low Memory"
-            message = (
-                f"Needs {required_gb:.1f} GB ({spec.weight_gb:.1f}G weights + {kv_gb:.2f}G KV + "
-                f"{COMPUTE_BUFFER_GB:.1f}G compute), but only {total_safe:.1f} GB safe is free "
-                f"(short by {deficit_gb:.1f} GB). Close heavy apps or auto-compress KV/context."
-            )
+            status = "Needs Pro RAM Opt" if (unopt and auto_req_gb <= total_safe) else "Low Memory"
+            if unopt:
+                pro_hint = (
+                    f" Elzaine Pro would fit it at ~{auto_req_gb:.1f} GB with KV/context optimization!"
+                    if auto_req_gb <= total_safe
+                    else " Upgrade to Elzaine Pro for IQ2/IQ3 compression, MoE offloading & SSD layer streaming."
+                )
+                message = (
+                    f"Needs {required_gb:.1f} GB unoptimized ({spec.weight_gb:.1f}G weights + {kv_gb:.2f}G F16 KV + "
+                    f"{COMPUTE_BUFFER_GB:.1f}G compute), but only {total_safe:.1f} GB safe is free "
+                    f"(short by {deficit_gb:.1f} GB).{pro_hint}"
+                )
+            else:
+                message = (
+                    f"Needs {required_gb:.1f} GB ({spec.weight_gb:.1f}G weights + {kv_gb:.2f}G KV + "
+                    f"{COMPUTE_BUFFER_GB:.1f}G compute), but only {total_safe:.1f} GB safe is free "
+                    f"(short by {deficit_gb:.1f} GB). Close heavy apps, auto-compress KV/context, or stream from SSD."
+                )
 
         return {
             "fits": fits,
+            "free_unoptimized": unopt,
             "status": status,
             "message": message,
             "required_gb": required_gb,
+            "pro_optimized_required_gb": auto_req_gb,
             "weight_gb": round(spec.weight_gb, 2),
             "kv_cache_gb": kv_gb,
             "compute_buffer_gb": COMPUTE_BUFFER_GB,
@@ -1161,11 +1293,16 @@ class ElzaineCompatibilityEngine:
             label = "Compatible"
             headline = "Device Ready"
 
+        f16_kv_gb = cls.calculate_kv_cache_gb(spec, ctx_size=ctx_size, kv_cache_type="f16")
+        free_unoptimized_required_gb = round(spec.weight_gb + f16_kv_gb + COMPUTE_BUFFER_GB, 2)
+        fits_free_unoptimized = free_unoptimized_required_gb <= live_safe_total
         max_safe_param_b = round(max(1.0, (total_hardware_ceiling_gb - COMPUTE_BUFFER_GB - 0.3) / 0.58), 1)
         return {
             "can_handle": can_handle,
             "can_stream_from_ssd": can_stream_from_ssd,
             "streaming_recommended": streaming_recommended,
+            "fits_free_unoptimized": fits_free_unoptimized,
+            "free_unoptimized_required_gb": free_unoptimized_required_gb,
             "single_layer_gb": single_layer_gb,
             "peak_streaming_ram_gb": peak_streaming_ram_gb,
             "estimated_sec_per_token": est_sec_per_tok,

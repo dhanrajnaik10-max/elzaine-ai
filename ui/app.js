@@ -110,7 +110,7 @@
     }
     $("licenseStatusDetail").innerHTML = state.license.is_pro
       ? `<b>Active:</b> ${state.license.tier_label}<br>Mode: ${state.license.activation_mode}<br>Key: <code>${state.license.key_masked}</code>`
-      : `Free tier lets you <b>download any model</b> and run models up to <b>9B</b> that fit your device offline forever. Upgrade once (<b>$15 Global</b> / <b>₹799 India UPI</b>) to run 20B–50B+ Dense/MoE models with warnings instead of blocks, unlock mixed-precision Quant Lab, SSD layer streaming, Dual-GPU splitting, <code>q4_0</code> KV cache, speculative decoding, and the local OpenAI-compatible API server.`;
+      : `Free tier lets you <b>download and run any model size</b> that fits your PC natively with unoptimized <code>f16</code> KV cache (no 9B cap!). Upgrade once (<b>$15 Global</b> / <b>₹799 India UPI</b>) to unlock RAM/KV compression (<code>q4_0</code> / <code>q8_0/q4_0</code>), MoE offloading, SSD layer streaming, Quant Lab, Speculative Decoding, Prompt Caching, Dual-GPU splitting, and the local OpenAI API server.`;
   }
 
   function appendMessage(role, text) {
@@ -148,7 +148,7 @@
       item.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.title || m.name}</strong>
-          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.run_locked || m.pro_locked ? '<span class="badge badge-pro">Pro to run</span>' : m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B</span>' : ""}
+          ${m.active ? '<span class="badge badge-ok">Live</span>' : m.needs_pro_ram_opt ? '<span class="badge badge-pro">Pro RAM Opt</span>' : m.exceeds_pro_recommended && state.license.is_pro ? '<span class="badge badge-warn">&gt;50B</span>' : ""}
         </div>
         <div class="meta">
           <span>${m.quant} • ${m.size_gb} GB${m.param_b ? ` • ${Number(m.param_b).toFixed(1)}B` : ""}${m.is_moe ? " • MoE" : ""}</span>
@@ -210,15 +210,17 @@
               : m.compatibility === "Tight Fit"
                 ? "badge-warn"
                 : "badge-err";
-      const runLocked = Boolean(m.run_locked || m.pro_locked);
+      const needsOpt = Boolean(m.needs_pro_ram_opt);
       const dlBtnLabel =
         m.alert_level === "unsupported"
           ? "⚠ Low Disk"
-          : runLocked
-            ? "Download (Pro to run)"
+          : needsOpt
+            ? "Download (Needs Pro Opt)"
             : m.alert_level === "disk_streaming"
               ? "Download (SSD Stream)"
-              : "Download";
+              : m.free_runs_natively && !state.license.is_pro
+                ? "Download (Fits PC Free)"
+                : "Download";
 
       const card = document.createElement("div");
       card.className = "model-card";
@@ -234,8 +236,9 @@
         <div class="model-card-tags">
           <span class="badge badge-free">${m.quant || "Q4_K_M"} • ${m.size_gb} GB</span>
           ${m.is_moe ? '<span class="badge badge-moe">MoE</span>' : ""}
-          ${m.pro_required ? '<span class="badge badge-pro">Pro to run</span>' : ""}
-          ${m.exceeds_pro_recommended ? '<span class="badge badge-warn">&gt;50B Tier</span>' : ""}
+          ${needsOpt ? '<span class="badge badge-pro">Needs Pro RAM Opt</span>' : ""}
+          ${m.free_runs_natively && !state.license.is_pro ? '<span class="badge badge-ok">Runs Natively</span>' : ""}
+          ${m.exceeds_pro_recommended && state.license.is_pro ? '<span class="badge badge-warn">&gt;50B Tier</span>' : ""}
         </div>
         <div class="model-card-sub" style="${m.alert_level === "unsupported" ? "color:#fca5a5;" : ""}">${m.compat_msg || ""}</div>
         ${dl ? `
@@ -244,7 +247,7 @@
         ` : ""}
         <div class="model-card-actions">
           ${m.downloaded
-            ? `<button class="btn btn-primary btn-sm" data-act="load">${runLocked ? "Load (Pro Required)" : "Load"}</button>`
+            ? `<button class="btn btn-primary btn-sm" data-act="load">${needsOpt ? "Load (Needs Pro Opt)" : "Load"}</button>`
             : dl && dl.status === "downloading"
               ? `<button class="btn btn-sm" data-act="pause">Pause</button>`
               : dl && dl.status === "paused"
@@ -346,7 +349,7 @@
         openModal("licenseModal");
       };
     }
-    $("btnAutoCompress").style.display = !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
+    $("btnAutoCompress").style.display = isPro && !pf.fits && pf.auto_compress_plan ? "inline-block" : "none";
     $("btnStreamFromSsd").style.display = isPro && filename && !pf.fits && (!pf.device_check || pf.device_check.can_stream_from_ssd) ? "inline-block" : "none";
     $("btnForceLoad").style.display = isPro && filename ? "inline-block" : "none";
     openModal("preflightModal");
@@ -382,7 +385,14 @@
       return;
     }
     if (res.warnings && res.warnings.length) {
-      appendMessage("system", `⚠ ${filename}: ${res.warnings.join(" | ")}`);
+      const prefix = res.risk_level === "critical" ? "⚠ CRITICAL MEMORY RISK" : "⚠";
+      appendMessage("system", `${prefix} ${filename}: ${res.warnings.join(" | ")}`);
+    }
+    if (res.auto_healed_from && res.auto_healed_to) {
+      appendMessage(
+        "system",
+        `Auto-healed launch: ${res.auto_healed_from.ctx_size} ctx / ${res.auto_healed_from.kv_cache_type} → ${res.auto_healed_to.ctx_size} ctx / ${res.auto_healed_to.kv_cache_type} (${res.auto_healed_to.mode}).`
+      );
     }
     showToast(res.message, res.warnings && res.warnings.length ? 4800 : 3200);
     if (res.success) {
@@ -404,6 +414,8 @@
     $("ctxSelect").value = String(info.settings.n_ctx || 4096);
     $("setCtx").value = String(info.settings.n_ctx || 4096);
     $("setTensorSplit").value = info.settings.tensor_split || "";
+    if ($("setKvQualityMode")) $("setKvQualityMode").value = info.settings.kv_quality_mode || "balanced";
+    if ($("setSpeculativeMode")) $("setSpeculativeMode").value = info.settings.speculative_mode || "auto";
     renderInstalled(await api("list_models"));
     renderHistory(await api("get_chat_history"));
     state.catalog = await api("list_catalog_models");
@@ -597,7 +609,10 @@
       parseInt($("qTargetSizeMb").value || "0", 10),
       0.0,
       $("qDeleteFp16").checked,
-      parseInt($("qMaxBuf").value || "2048", 10)
+      parseInt($("qMaxBuf").value || "2048", 10),
+      $("qPreserveQuality") ? $("qPreserveQuality").checked : true,
+      $("qAutoImatrix") ? $("qAutoImatrix").checked : true,
+      $("qCorpusPath") ? $("qCorpusPath").value.trim() : ""
     );
     if (res.device_alert) {
       $("quantSafetyNotice").innerHTML = `<span style="color:var(--accent-red);font-weight:600;">⚠ ${res.message}</span>`;
@@ -640,16 +655,21 @@
 
   $("btnOpenSettings").onclick = async () => {
     const v = await api("get_vault_summary");
+    const rt = v.runtime || {};
     $("vaultSummaryBox").textContent =
       `SQLite DB: ${v.db_path} (${v.db_size_kb} KB)\nModels dir: ${v.models_dir}\n` +
-      `Chats: ${v.history_count} | Installed: ${v.models_count} | App RSS: ${v.app_rss_mb} MB`;
+      `Chats: ${v.history_count} | Installed: ${v.models_count} | App RSS: ${v.app_rss_mb} MB\n` +
+      `Prompt Cache: ${v.prompt_cache_mb ?? 0} MB / ${rt.prompt_cache_cap_mb ?? 512} MB cap\n` +
+      `Runtime: server=${rt.llama_server_found ? "OK" : "MISSING"}, quantize=${rt.llama_quantize_found ? "OK" : "MISSING"}, imatrix=${rt.llama_imatrix_found ? "OK" : "MISSING"}`;
     openModal("settingsModal");
   };
 
   $("btnSaveSettings").onclick = async () => {
     const n_ctx = parseInt($("setCtx").value, 10);
     const tensor_split = $("setTensorSplit").value.trim();
-    await api("save_ui_settings", { n_ctx, tensor_split });
+    const kv_quality_mode = $("setKvQualityMode") ? $("setKvQualityMode").value : "balanced";
+    const speculative_mode = $("setSpeculativeMode") ? $("setSpeculativeMode").value : "auto";
+    await api("save_ui_settings", { n_ctx, tensor_split, kv_quality_mode, speculative_mode });
     $("ctxSelect").value = String(n_ctx);
     closeModal("settingsModal");
     showToast("Settings saved to SQLite.");
@@ -660,6 +680,14 @@
     renderHistory([]);
     showToast("Chat history cleared.");
   };
+
+  if ($("btnClearPromptCache")) {
+    $("btnClearPromptCache").onclick = async () => {
+      const res = await api("clear_prompt_cache");
+      showToast(`Prompt cache cleared (${res.removed || 0} files removed).`);
+      $("btnOpenSettings").click();
+    };
+  }
 
   window.addEventListener("pywebviewready", bootstrap);
   // Fallback if opened directly in a browser for layout preview

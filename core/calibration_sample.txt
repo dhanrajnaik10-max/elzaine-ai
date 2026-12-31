@@ -1,5 +1,9 @@
-Elzaine AI built-in mini calibration corpus for mixed-precision quantization.
-Systems engineering balances latency, memory bandwidth, numerical stability, and disk I/O.
+Elzaine AI built-in balanced multi-domain calibration corpus for mixed-precision imatrix quantization.
+Replace or supplement this with your own domain text file (.txt) in Quant Lab for peak domain accuracy.
+
+# 1. Systems & Software Engineering
+Systems engineering balances latency, memory bandwidth, numerical stability, disk I/O, and thermal throttling.
+When offloading transformer layers across PCIe, attention key/value caches compete directly with layer weights for VRAM.
 def quicksort(arr):
     if len(arr) <= 1:
         return arr
@@ -9,15 +13,44 @@ def quicksort(arr):
     right = [x for x in arr if x > pivot]
     return quicksort(left) + mid + quicksort(right)
 
+function debounce(fn, waitMs) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), waitMs);
+  };
+}
+
 SELECT department, COUNT(*) AS employees, AVG(salary) AS avg_pay
 FROM staff
 WHERE active = 1
 GROUP BY department
+HAVING COUNT(*) >= 3
 ORDER BY avg_pay DESC;
 
+# 2. Structured JSON / Tool Calling
+{"tool":"search_files","arguments":{"query":"memory_budget","case_sensitive":false,"max_results":25}}
+{"status":"ok","warnings":["Context truncated to 4096 tokens"],"metrics":{"ram_gb":16.0,"vram_gb":8.0,"tok_s":18.4}}
+
+# 3. Transformer & Quantization Reasoning
 In transformer inference, attention key tensors are generally more sensitive to aggressive quantization than value tensors, while routed mixture-of-experts feed-forward layers can often be compressed further with importance-matrix weighting.
-The patient presented with persistent fatigue, mild fever, and elevated C-reactive protein; differential diagnosis should consider infectious, autoimmune, and hematologic causes based on clinical history.
-Under standard contract law, limitation-of-liability clauses must be evaluated alongside indemnification obligations, governing law, and force majeure exceptions.
+Symmetric vs asymmetric quantization trades per-block scale overhead against quantization error near zero and at extreme outlier magnitudes.
+
+# 4. Medicine, Law & Finance
+The patient presented with persistent fatigue, mild fever, and elevated C-reactive protein; differential diagnosis should consider infectious, autoimmune, and hematologic causes based on clinical history and physical examination.
+Under standard contract law, limitation-of-liability clauses must be evaluated alongside indemnification obligations, governing law, severability, and force majeure exceptions.
 Calculate net present value by discounting each period cash flow by (1 + r)^t and subtracting the initial capital expenditure.
+
+# 5. Math & Logical Deduction
 1234567890 + 9876543210 = 11111111100. Prove by induction that the sum of the first n positive integers equals n*(n+1)/2.
-Hindi/Indic sanity: नमस्ते, यह एक स्थानीय ऑफ़लाइन एआई प्रणाली है जो गोपनीयता को प्राथमिकता देती है।
+If all A are B, and some B are C, it does NOT necessarily follow that some A are C.
+For a right triangle with legs a = 5 and b = 12, the hypotenuse is sqrt(5^2 + 12^2) = sqrt(169) = 13.
+
+# 6. Everyday Assistant & Multilingual Coverage
+Summarize the meeting notes into three clear action items, assigning an owner and due date to each deliverable.
+Hindi: नमस्ते, यह एक स्थानीय ऑफ़लाइन एआई प्रणाली है जो गोपनीयता और गति को प्राथमिकता देती है।
+Spanish: La inteligencia artificial local protege tus datos personales sin enviar nada a la nube.
+French: L'exécution locale sur votre ordinateur garantit une confidentialité totale et un accès hors ligne.
+German: Lokale Sprachmodelle laufen vollständig offline und nutzen Ihre eigene Hardware effizient.
+Japanese: ローカルAIはプライバシーを守りながらオフラインで高速に動作します。
+Chinese: 本地运行的大语言模型可以在完全离线的情况下保护数据隐私。

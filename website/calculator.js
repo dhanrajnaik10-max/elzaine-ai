@@ -211,7 +211,10 @@
       speedText = `~${secPerToken.toFixed(secPerToken >= 10 ? 0 : 1)}s/tok (${(60 / secPerToken).toFixed(1)} tok/min)`;
     }
 
-    const proRequired = model.paramB > FREE_MAX_PARAM_B;
+    const f16KvGb = calcKvGb(model, state.ctx, "f16");
+    const freeReqUnoptGb = weightGb + f16KvGb + COMPUTE_BUFFER_GB;
+    const freeFitsUnopt = freeReqUnoptGb <= totalSafe;
+    const proRequired = !freeFitsUnopt;
     const fp16Locked = state.ramGb <= 16 && model.paramB > 14.0;
     const reply250Sec = secPerToken * 250;
 
@@ -235,8 +238,8 @@
     if (state.vramGb === 0) {
       constraints.push(`No dedicated GPU VRAM: all matrix math runs on CPU + system RAM (expect slower prompt processing).`);
     }
-    if (effectiveKv === "q4_0" && !proRequired) {
-      constraints.push(`Free tier uses q8_0/f16 KV cache; q4_0 KV compression unlocks with Elzaine Pro (or automatic SSD Stream fallback).`);
+    if (!freeFitsUnopt) {
+      constraints.push(`Unoptimized Free mode (f16 KV) needs ~${freeReqUnoptGb.toFixed(1)} GB vs ${totalSafe.toFixed(1)} GB safe free — requires Pro RAM/KV optimization or a smaller model.`);
     }
     if (state.ramGb <= 16) {
       constraints.push(`--mlock is forcefully disabled on ≤16 GB RAM machines so the OS stays responsive.`);
@@ -244,15 +247,15 @@
     constraints.push(`Requires ~${diskReqGb.toFixed(1)} GB free disk (${weightGb.toFixed(1)} GB model + 2.0 GB OS buffer).`);
 
     // What Basic (Free) vs Premium (Pro) actually do for this model + hardware
-    const basicSummary = proRequired
-      ? `Blocked (>9B limit). Free shows Pre-Flight RAM Guard alert, recommends compatible ≤9B alternatives, and protects your laptop from OOM crashes.`
-      : `Runs offline with live 1 Hz telemetry, resumable HF downloads + SHA-256 check, SQLite history, and q8_0 KV compression (no q4_0 / Dual-GPU / API server).`;
+    const basicSummary = freeFitsUnopt
+      ? `Runs natively on Free (no 9B cap!) using unoptimized f16 KV (~${freeReqUnoptGb.toFixed(1)} GB). No KV compression, MoE offloading, SSD streaming, Quant Lab, or local API.`
+      : `Download allowed, but blocked from running unoptimized (needs ~${freeReqUnoptGb.toFixed(1)} GB with f16 KV vs ${totalSafe.toFixed(1)} GB safe). Upgrade to Pro for RAM optimization.`;
 
     const proSummary = !fitsInMemory
-      ? `Unlocks ${model.paramB}B SSD Layer Stream Mode (--no-warmup / .elzpack sharder), q4_0 KV compression, Quantization Lab, and OpenAI-compatible local API.`
+      ? `Unlocks ${model.paramB}B SSD Layer Stream Mode (--no-warmup / .elzpack sharder), q4_0 KV compression, Quant Lab, Speculative Decoding, Prompt Cache, and OpenAI-compatible API.`
       : model.isMoe
-        ? `Unlocks ${model.paramB}B MoE expert offloading (--n-cpu-moe), q4_0 KV cache, Local Quantization Lab, Dual-GPU splitting, and local OpenAI API.`
-        : `Unlocks ${model.paramB > 9.5 ? `${model.paramB}B Dense compression & offloading, ` : ""}q4_0 KV compression, Local Quantization Lab, Dual-GPU splitting, and local OpenAI API.`;
+        ? `Unlocks ${model.paramB}B surgical MoE offloading (--n-cpu-moe / -ot), q8_0/q4_0 KV ladder, Quant Lab, Dual-GPU split, and local OpenAI API.`
+        : `Unlocks KV/RAM compression (q4_0 & q8_0/q4_0), mixed-precision Quant Lab, Speculative Decoding, Prompt Cache, Dual-GPU split, and local OpenAI API.`;
 
     return {
       model,
@@ -362,7 +365,7 @@
         <td>${fastModelLabel}</td>
         <td>${fastRamLabel}</td>
         <td>${fastSpeed}</td>
-        <td><span class="tag tag-free">Free ≤9B</span> <span class="tag tag-pro">Pro &gt;9B</span></td>
+        <td><span class="tag tag-free">Free (F16, No Opt)</span> <span class="tag tag-pro">Pro (Opt)</span></td>
       </tr>
       <tr>
         <td><b>MoE / Quant Hybrid</b></td>
